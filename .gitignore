@@ -43,3 +43,9 @@ next-env.d.ts
 # firebase
 firebase-debug.log
 firestore-debug.log
+
+# Local extension reference (never commit or deploy)
+/EXTENSION/
+EXTENSION.zip
+/demo/
+/public/demo/

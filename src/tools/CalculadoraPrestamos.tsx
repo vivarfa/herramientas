@@ -179,7 +179,7 @@ export default function CalculadoraPrestamos() {
     <div className="space-y-4 sm:space-y-6 p-2 sm:p-4">
       <div className="flex items-center gap-2 mb-4 sm:mb-6">
         <Calculator className="h-5 w-5 sm:h-6 sm:w-6 text-blue-600" />
-        <h1 className="text-xl sm:text-2xl font-bold">Calculadora de Préstamos Profesional</h1>
+        <h2 className="text-xl sm:text-2xl font-bold">Calculadora de Préstamos Profesional</h2>
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">

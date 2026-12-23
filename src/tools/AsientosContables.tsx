@@ -1,534 +1,376 @@
-
 "use client";
 
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import React, { useMemo, useState } from 'react';
+import { BookCopy, Plus, Pencil, Trash2, Download, CheckCircle2, AlertTriangle, RotateCcw } from 'lucide-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFooter as UiTableFooter } from '@/components/ui/table';
-import { Settings, Plus, Trash2, Info, FileDown } from 'lucide-react';
-import { useToast } from '@/hooks/use-toast';
+import { Badge } from '@/components/ui/badge';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useLocalStorage } from '@/hooks/use-local-storage';
-import { useDebounce } from '@/hooks/use-debounce';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose } from '@/components/ui/dialog';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
-import * as XLSX from 'xlsx';
+import { evaluateSafeArithmetic, sanitizeExcelCell, sanitizeSheetName } from '@/lib/security';
+import { formatPEN, parseLocalizedNumber, roundTo } from '@/lib/format';
 
-type TemplateEntry = {
-    account: string;
-    description: string;
-    debit: string; // Formula
-    credit: string; // Formula
-};
+export interface AsientoLine {
+  cuenta: string;
+  descripcion: string;
+  lado: 'DEBE' | 'HABER';
+  formula: string; // admite TOTAL, BASE, IGV y operadores + - * / ()
+}
 
-type Template = {
-    name: string;
-    value: string;
-    entries: TemplateEntry[];
-};
+export interface AsientoTemplate {
+  id: string;
+  nombre: string;
+  glosa: string;
+  custom?: boolean;
+  lineas: AsientoLine[];
+}
 
-type CalculatedEntry = {
-    account: string;
-    description: string;
-    debit: number;
-    credit: number;
-};
-
-const defaultTemplates: Template[] = [
-    {
-        name: "Venta de Mercadería",
-        value: "venta_mercaderia",
-        entries: [
-            { account: "1212", description: "Emitidas en cartera", debit: "{{total}}", credit: "0" },
-            { account: "40111", description: "IGV - Cuenta propia", debit: "0", credit: "{{igv}}" },
-            { account: "7012", description: "Mercaderías manufacturadas", debit: "0", credit: "{{base}}" },
-            { account: "6911", description: "Mercaderías", debit: "{{costo}}", credit: "0" },
-            { account: "20111", description: "Mercaderías manufacturadas", debit: "0", credit: "{{costo}}" },
-        ]
-    },
-    {
-        name: "Compra de Mercadería",
-        value: "compra_mercaderia",
-        entries: [
-            { account: "6011", description: "Mercaderías", debit: "{{base}}", credit: "0" },
-            { account: "40111", description: "IGV - Cuenta propia", debit: "{{igv}}", credit: "0" },
-            { account: "4212", description: "Emitidas", debit: "0", credit: "{{total}}" },
-            { account: "20111", description: "Mercaderías manufacturadas", debit: "{{base}}", credit: "0" },
-            { account: "6111", description: "Mercaderías", debit: "0", credit: "{{base}}" },
-        ]
-    },
+const DEFAULT_TEMPLATES: AsientoTemplate[] = [
+  {
+    id: 'compra-gravada',
+    nombre: 'Compra de mercadería gravada (IGV)',
+    glosa: 'Por la compra de mercadería según comprobante',
+    lineas: [
+      { cuenta: '6011', descripcion: 'Mercaderías manufacturadas', lado: 'DEBE', formula: 'BASE' },
+      { cuenta: '40111', descripcion: 'IGV — Cuenta propia', lado: 'DEBE', formula: 'IGV' },
+      { cuenta: '4212', descripcion: 'Facturas por pagar emitidas', lado: 'HABER', formula: 'TOTAL' },
+    ],
+  },
+  {
+    id: 'venta-gravada',
+    nombre: 'Venta de mercadería gravada (IGV)',
+    glosa: 'Por la venta de mercadería según comprobante',
+    lineas: [
+      { cuenta: '1212', descripcion: 'Facturas por cobrar emitidas', lado: 'DEBE', formula: 'TOTAL' },
+      { cuenta: '40111', descripcion: 'IGV — Cuenta propia', lado: 'HABER', formula: 'IGV' },
+      { cuenta: '70121', descripcion: 'Venta de mercaderías', lado: 'HABER', formula: 'BASE' },
+    ],
+  },
+  {
+    id: 'pago-servicios',
+    nombre: 'Pago de servicios (luz, agua, internet)',
+    glosa: 'Por el registro de recibo de servicios públicos',
+    lineas: [
+      { cuenta: '636', descripcion: 'Servicios básicos', lado: 'DEBE', formula: 'BASE' },
+      { cuenta: '40111', descripcion: 'IGV — Cuenta propia', lado: 'DEBE', formula: 'IGV' },
+      { cuenta: '4212', descripcion: 'Facturas / recibos por pagar', lado: 'HABER', formula: 'TOTAL' },
+    ],
+  },
+  {
+    id: 'cobranza-factura',
+    nombre: 'Cobranza de factura en banco',
+    glosa: 'Por la cobranza de factura con abono en cuenta corriente',
+    lineas: [
+      { cuenta: '1041', descripcion: 'Cuentas corrientes operativas', lado: 'DEBE', formula: 'TOTAL' },
+      { cuenta: '1212', descripcion: 'Facturas por cobrar emitidas', lado: 'HABER', formula: 'TOTAL' },
+    ],
+  },
 ];
 
-const evaluateFormula = (formula: string, variables: { base: number; igv: number; total: number; costo: number; }): number => {
-    try {
-        if (!formula || formula.trim() === '0') return 0;
-        
-        const sanitizedFormula = formula
-            .replace(/{{base}}/g, String(variables.base))
-            .replace(/{{igv}}/g, String(variables.igv))
-            .replace(/{{total}}/g, String(variables.total))
-            .replace(/{{costo}}/g, String(variables.costo))
-            .replace(/[^0-9.+-/*()\s]/g, '');
-
-        if (!sanitizedFormula.trim()) return 0;
-        
-        const result = new Function(`return ${sanitizedFormula}`)();
-        return isNaN(result) ? 0 : parseFloat(result.toFixed(2));
-    } catch (error) {
-        console.error("Error evaluating formula:", formula, error);
-        return 0;
-    }
-};
-
-const TemplateManager = ({ templates, setTemplates, toast, onDialogClose }: {
-    templates: Template[];
-    setTemplates: (templates: Template[]) => void;
-    toast: (options: { title: string, description: string, variant?: 'default' | 'destructive' }) => void;
-    onDialogClose: () => void;
-}) => {
-    const [customTemplates, setCustomTemplates] = useLocalStorage<Template[]>('contabilidad-templates-custom', []);
-    
-    const addTemplate = (newTemplate: Template) => {
-        const allTemplates = [...defaultTemplates, ...customTemplates];
-        if (allTemplates.some(t => t.name.toLowerCase() === newTemplate.name.toLowerCase() || t.value === newTemplate.value)) {
-            toast({ variant: 'destructive', title: "Error", description: "Ya existe una plantilla con ese nombre o valor." });
-            return false;
-        }
-        setCustomTemplates([...customTemplates, newTemplate]);
-        setTemplates([...defaultTemplates, ...customTemplates, newTemplate]);
-        toast({ title: "Éxito", description: "Plantilla añadida correctamente." });
-        return true;
-    };
-
-    const deleteTemplate = (value: string) => {
-        const updatedCustom = customTemplates.filter(t => t.value !== value);
-        setCustomTemplates(updatedCustom);
-        setTemplates([...defaultTemplates, ...updatedCustom]);
-        toast({ title: "Éxito", description: "Plantilla eliminada." });
-    };
-    
-    const allTemplates = [...defaultTemplates, ...customTemplates];
-
-    return (
-        <Dialog onOpenChange={(open) => !open && onDialogClose()}>
-            <DialogTrigger asChild>
-                <Button variant="outline" size="sm"><Settings className="mr-2 h-4 w-4" /> Administrar Plantillas</Button>
-            </DialogTrigger>
-            <DialogContent className="max-w-3xl h-auto">
-                <DialogHeader>
-                    <DialogTitle>Gestor de Plantillas</DialogTitle>
-                    <DialogDescription>
-                        Visualiza, elimina o añade nuevas plantillas de asientos contables. Las plantillas personalizadas se guardan en tu navegador.
-                    </DialogDescription>
-                </DialogHeader>
-                <div className="grid md:grid-cols-2 gap-8 py-4">
-                    <div className="space-y-4">
-                        <h4 className="font-semibold text-lg">Plantillas Existentes</h4>
-                        <div className="space-y-3">
-                            {allTemplates.map(template => (
-                                <Card key={template.value} className="flex items-center justify-between p-3 bg-muted/50">
-                                    <span className="font-medium">{template.name}</span>
-                                    {!defaultTemplates.some(dt => dt.value === template.value) && (
-                                        <Button variant="ghost" size="icon" onClick={() => deleteTemplate(template.value)} className="text-muted-foreground hover:text-destructive h-8 w-8">
-                                            <Trash2 className="h-4 w-4" />
-                                        </Button>
-                                    )}
-                                </Card>
-                            ))}
-                        </div>
-                    </div>
-                    <AddTemplateForm onSubmit={addTemplate} />
-                </div>
-            </DialogContent>
-        </Dialog>
-    );
-};
-
-
 export function AsientosContables() {
-    const [customTemplates, setCustomTemplates] = useLocalStorage<Template[]>('contabilidad-templates-custom', []);
-    const [allTemplates, setAllTemplates] = useState(() => [...defaultTemplates, ...customTemplates]);
-    const [selectedTemplateValue, setSelectedTemplateValue] = useLocalStorage('contabilidad-selected-template', defaultTemplates[0].value);
-    const [montoStr, setMontoStr] = useLocalStorage("contabilidad-monto", "");
-    const [tipoMonto, setTipoMonto] = useLocalStorage<'Con IGV' | 'Sin IGV'>('contabilidad-tipo-monto', 'Con IGV');
-    const [calculatedEntries, setCalculatedEntries] = useState<CalculatedEntry[]>([]);
-    
-    const debouncedMonto = useDebounce(montoStr, 300);
-    const { toast } = useToast();
+  const [customTemplates, setCustomTemplates] = useLocalStorage<AsientoTemplate[]>('asientos-custom-v2', []);
+  const allTemplates = useMemo(() => [...DEFAULT_TEMPLATES, ...customTemplates], [customTemplates]);
 
-    useEffect(() => {
-        setAllTemplates([...defaultTemplates, ...customTemplates]);
-    }, [customTemplates]);
+  const [selectedId, setSelectedId] = useState(DEFAULT_TEMPLATES[0].id);
+  const [totalStr, setTotalStr] = useState('118');
+  const [rateStr, setRateStr] = useState('18');
 
+  // Editor de plantillas personalizadas
+  const [editing, setEditing] = useState<AsientoTemplate | null>(null);
 
-    useEffect(() => {
-        const monto = parseFloat(debouncedMonto);
+  const activeTemplate = allTemplates.find(t => t.id === selectedId) ?? allTemplates[0];
 
-        if (isNaN(monto) || monto <= 0) {
-            setCalculatedEntries([]);
-            return;
-        }
+  const computed = useMemo(() => {
+    const total = Math.max(0, Number.isFinite(parseLocalizedNumber(totalStr)) ? parseLocalizedNumber(totalStr) : 0);
+    const rate = Math.max(0, Number.isFinite(parseLocalizedNumber(rateStr)) ? parseLocalizedNumber(rateStr) : 18) / 100;
+    const base = rate > 0 ? roundTo(total / (1 + rate), 2) : total;
+    const igv = roundTo(total - base, 2);
+    const vars = { TOTAL: total, BASE: base, IGV: igv };
 
-        const template = allTemplates.find(t => t.value === selectedTemplateValue);
-        if (!template) return;
+    const lines = activeTemplate.lineas.map(l => {
+      const val = evaluateSafeArithmetic(l.formula, vars);
+      return {
+        ...l,
+        monto: Number.isFinite(val) ? roundTo(val, 2) : 0,
+        error: !Number.isFinite(val),
+      };
+    });
 
-        let base = 0, igv = 0, total = 0;
+    const debe = roundTo(lines.filter(l => l.lado === 'DEBE').reduce((a, b) => a + b.monto, 0), 2);
+    const haber = roundTo(lines.filter(l => l.lado === 'HABER').reduce((a, b) => a + b.monto, 0), 2);
+    const balanced = Math.abs(debe - haber) <= 0.01 && !lines.some(l => l.error);
 
-        if (tipoMonto === 'Sin IGV') {
-            base = monto;
-            igv = monto * 0.18;
-            total = base + igv;
-        } else {
-            total = monto;
-            base = monto / 1.18;
-            igv = total - base;
-        }
+    return { total, base, igv, lines, debe, haber, balanced };
+  }, [activeTemplate, totalStr, rateStr]);
 
-        const costo = base * 0.5; // Definición del costo para la plantilla de venta
+  const handleSaveCustom = () => {
+    if (!editing || !editing.nombre.trim()) return;
+    setCustomTemplates(prev => {
+      const exists = prev.some(p => p.id === editing.id);
+      if (exists) return prev.map(p => (p.id === editing.id ? editing : p));
+      return [...prev, { ...editing, custom: true }];
+    });
+    setSelectedId(editing.id);
+    setEditing(null);
+  };
 
-        const variables = { base, igv, total, costo };
+  const handleDeleteCustom = (id: string) => {
+    setCustomTemplates(prev => prev.filter(p => p.id !== id));
+    if (selectedId === id) setSelectedId(DEFAULT_TEMPLATES[0].id);
+  };
 
-        const newEntries = template.entries.map(entry => ({
-            account: entry.account,
-            description: entry.description,
-            debit: evaluateFormula(entry.debit, variables) || 0,
-            credit: evaluateFormula(entry.credit, variables) || 0,
-        }));
-        
-        setCalculatedEntries(newEntries);
-    }, [debouncedMonto, tipoMonto, selectedTemplateValue, allTemplates]);
+  const handleExportExcel = async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+    const rows: Array<Array<string | number>> = [
+      ['Asiento Contable PCGE — BILUZ'],
+      ['Plantilla', sanitizeExcelCell(activeTemplate.nombre)],
+      ['Glosa', sanitizeExcelCell(activeTemplate.glosa)],
+      [],
+      ['Cuenta', 'Descripción', 'Debe (S/)', 'Haber (S/)'],
+      ...computed.lines.map(l => [
+        sanitizeExcelCell(l.cuenta),
+        sanitizeExcelCell(l.descripcion),
+        l.lado === 'DEBE' ? l.monto : '',
+        l.lado === 'HABER' ? l.monto : '',
+      ]),
+      ['', 'TOTALES', computed.debe, computed.haber],
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName('Asiento'));
+    XLSX.writeFile(wb, `BILUZ_Asiento_${activeTemplate.id}.xlsx`);
+  };
 
-    const totals = useMemo(() => {
-        return calculatedEntries.reduce((acc, entry) => {
-            acc.debit += entry.debit;
-            acc.credit += entry.credit;
-            return acc;
-        }, { debit: 0, credit: 0 });
-    }, [calculatedEntries]);
+  return (
+    <div className="space-y-5">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <BookCopy className="h-5 w-5 text-primary" aria-hidden />
+            Generador de asientos contables PCGE
+          </CardTitle>
+          <CardDescription>
+            Evaluador aritmético seguro (sin ejecución dinámica de código). Variables permitidas: TOTAL, BASE, IGV.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="asiento-tpl">Plantilla</Label>
+              <Select value={selectedId} onValueChange={setSelectedId}>
+                <SelectTrigger id="asiento-tpl" className="h-11"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {allTemplates.map(t => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.nombre}{t.custom ? ' (Propia)' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="asiento-total">Total (S/)</Label>
+              <Input id="asiento-total" inputMode="decimal" value={totalStr} onChange={e => setTotalStr(e.target.value)} className="h-11 tabular-nums" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="asiento-igv">IGV (%)</Label>
+              <Input id="asiento-igv" inputMode="decimal" value={rateStr} onChange={e => setRateStr(e.target.value)} className="h-11 tabular-nums" />
+            </div>
+          </div>
 
-    const handleExportPDF = () => {
-        if (calculatedEntries.length === 0) return;
-        const doc = new jsPDF();
-        const templateName = allTemplates.find(t => t.value === selectedTemplateValue)?.name || "Asiento Contable";
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-10 gap-1.5"
+              onClick={() =>
+                setEditing({
+                  id: `custom-${Date.now()}`,
+                  nombre: 'Nueva plantilla personalizada',
+                  glosa: 'Glosa contable',
+                  custom: true,
+                  lineas: [
+                    { cuenta: '639', descripcion: 'Gasto', lado: 'DEBE', formula: 'BASE' },
+                    { cuenta: '40111', descripcion: 'IGV', lado: 'DEBE', formula: 'IGV' },
+                    { cuenta: '4212', descripcion: 'Por pagar', lado: 'HABER', formula: 'TOTAL' },
+                  ],
+                })
+              }
+            >
+              <Plus className="h-4 w-4" aria-hidden /> Nueva plantilla
+            </Button>
 
-        doc.setFontSize(18);
-        doc.text(`Asiento Contable: ${templateName}`, 14, 22);
-        doc.setFontSize(11);
-        doc.setTextColor(100);
+            {activeTemplate.custom ? (
+              <>
+                <Button type="button" variant="outline" size="sm" className="h-10 gap-1.5" onClick={() => setEditing({ ...activeTemplate, lineas: activeTemplate.lineas.map(l => ({ ...l })) })}>
+                  <Pencil className="h-4 w-4" aria-hidden /> Editar plantilla
+                </Button>
+                <Button type="button" variant="ghost" size="sm" className="h-10 gap-1.5 text-destructive" onClick={() => handleDeleteCustom(activeTemplate.id)}>
+                  <Trash2 className="h-4 w-4" aria-hidden /> Eliminar
+                </Button>
+              </>
+            ) : null}
 
-        autoTable(doc, {
-            startY: 30,
-            head: [['Cuenta', 'Descripción', 'Debe (S/)', 'Haber (S/)']],
-            body: calculatedEntries.map(e => [
-                e.account,
-                e.description,
-                e.debit > 0 ? e.debit.toFixed(2) : '',
-                e.credit > 0 ? e.credit.toFixed(2) : ''
-            ]),
-            foot: [[
-                { content: 'Totales', colSpan: 2, styles: { halign: 'right', fontStyle: 'bold' } },
-                { content: totals.debit.toFixed(2), styles: { halign: 'right', fontStyle: 'bold' } },
-                { content: totals.credit.toFixed(2), styles: { halign: 'right', fontStyle: 'bold' } }
-            ]],
-            theme: 'striped',
-            headStyles: { fillColor: [63, 81, 181] }, // Primary color
-            didDrawPage: (data) => {
-                const pageSize = doc.internal.pageSize;
-                const pageWidth = pageSize.width;
-                const pageHeight = pageSize.height;
-                
-                // Watermark
-                doc.saveGraphicsState();
-                doc.setFontSize(50);
-                doc.setTextColor(150);
-                doc.setGState(new (doc as any).GState({ opacity: 0.1 }));
-                doc.text('BILUZ', pageWidth / 2, pageHeight / 2, {
-                    align: 'center',
-                    angle: 45
-                });
-                doc.restoreGraphicsState();
-                
-                // Footer
-                doc.setFontSize(8);
-                doc.setTextColor(120);
-                const footerText = "Generado por BILUZ Herramientas Contables";
-                doc.text(footerText, pageWidth / 2, pageHeight - 10, { align: 'center' });
-            }
-        });
+            <Button type="button" size="sm" className="h-10 gap-1.5 ml-auto" onClick={() => void handleExportExcel()}>
+              <Download className="h-4 w-4" aria-hidden /> Exportar Excel
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
-        doc.save(`asiento_${selectedTemplateValue}_${Date.now()}.pdf`);
-    };
-
-    const handleExportExcel = () => {
-        if (calculatedEntries.length === 0) return;
-        
-        const dataToExport = calculatedEntries.map(e => ({
-            'Cuenta': e.account,
-            'Descripción': e.description,
-            'Debe (S/)': e.debit > 0 ? e.debit : '',
-            'Haber (S/)': e.credit > 0 ? e.credit : ''
-        }));
-        
-        dataToExport.push({
-            'Cuenta': '',
-            'Descripción': 'Totales',
-            'Debe (S/)': totals.debit,
-            'Haber (S/)': totals.credit
-        });
-        
-        const ws = XLSX.utils.json_to_sheet(dataToExport);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, "Asiento Contable");
-        
-        const note = [["Generado por BILUZ Herramientas Contables"]];
-        XLSX.utils.sheet_add_aoa(ws, note, { origin: -1 });
-
-        XLSX.writeFile(wb, `asiento_${selectedTemplateValue}_${Date.now()}.xlsx`);
-    };
-
-    return (
-        <Card className="flex flex-col h-full">
-            <CardHeader className="flex flex-row items-center justify-between">
-                <div>
-                    <CardTitle>Generador de Asientos Contables</CardTitle>
-                    <CardDescription>Genera asientos contables automáticamente a partir de plantillas.</CardDescription>
-                </div>
-                <TemplateManager 
-                    templates={allTemplates} 
-                    setTemplates={setAllTemplates} 
-                    toast={toast}
-                    onDialogClose={() => {
-                        const templateExists = allTemplates.some(t => t.value === selectedTemplateValue);
-                        if (!templateExists) {
-                            setSelectedTemplateValue(defaultTemplates[0].value);
-                        }
-                    }}
-                />
-            </CardHeader>
-            <CardContent className="space-y-6 flex-grow">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 items-end">
-                    <div className="space-y-2">
-                        <Label htmlFor="template">Plantilla de Asiento</Label>
-                        <Select value={selectedTemplateValue} onValueChange={setSelectedTemplateValue}>
-                            <SelectTrigger id="template">
-                                <SelectValue placeholder="Selecciona una plantilla" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                {allTemplates.map(template => (
-                                    <SelectItem key={template.value} value={template.value}>
-                                        {template.name}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    </div>
-                     <div className="space-y-2">
-                        <Label htmlFor="amount">Monto (S/)</Label>
-                        <Input
-                            id="amount"
-                            type="number"
-                            value={montoStr}
-                            onChange={e => setMontoStr(e.target.value)}
-                            placeholder="0.00"
-                        />
-                    </div>
-                    <div className="space-y-2">
-                        <Label>Tipo de Monto</Label>
-                        <RadioGroup
-                            value={tipoMonto}
-                            onValueChange={(value: 'Con IGV' | 'Sin IGV') => setTipoMonto(value)}
-                            className="flex pt-2 space-x-4"
-                        >
-                            <div className="flex items-center space-x-2">
-                                <RadioGroupItem value="Con IGV" id="con-igv" />
-                                <Label htmlFor="con-igv">Con IGV</Label>
-                            </div>
-                            <div className="flex items-center space-x-2">
-                                <RadioGroupItem value="Sin IGV" id="sin-igv" />
-                                <Label htmlFor="sin-igv">Sin IGV</Label>
-                            </div>
-                        </RadioGroup>
-                    </div>
-                </div>
-
-                {calculatedEntries.length > 0 && (
-                    <div className="space-y-4 pt-4">
-                        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
-                            <h3 className="text-lg font-semibold">Asiento Contable Generado</h3>
-                            <div className="flex gap-2 flex-wrap">
-                                <Button variant="outline" size="sm" onClick={handleExportPDF} className="flex-1 sm:flex-none">
-                                    <FileDown className="mr-2 h-4 w-4" /> PDF
-                                </Button>
-                                <Button variant="outline" size="sm" onClick={handleExportExcel} className="flex-1 sm:flex-none">
-                                    <FileDown className="mr-2 h-4 w-4" /> Excel
-                                </Button>
-                            </div>
-                        </div>
-                        <div className="rounded-md border overflow-x-auto">
-                            <Table className="min-w-[600px]">
-                                <TableHeader>
-                                    <TableRow>
-                                        <TableHead className="w-[100px]">Cuenta</TableHead>
-                                        <TableHead>Descripción</TableHead>
-                                        <TableHead className="text-right">Debe (S/)</TableHead>
-                                        <TableHead className="text-right">Haber (S/)</TableHead>
-                                    </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                    {calculatedEntries.map((entry, index) => (
-                                        <TableRow key={index}>
-                                            <TableCell className="font-medium">{entry.account}</TableCell>
-                                            <TableCell>{entry.description}</TableCell>
-                                            <TableCell className="text-right font-mono">{entry.debit > 0 ? entry.debit.toFixed(2) : '-'}</TableCell>
-                                            <TableCell className="text-right font-mono">{entry.credit > 0 ? entry.credit.toFixed(2) : '-'}</TableCell>
-                                        </TableRow>
-                                    ))}
-                                </TableBody>
-                                <UiTableFooter>
-                                    <TableRow className="font-bold bg-muted hover:bg-muted">
-                                        <TableCell colSpan={2} className="text-right">Totales</TableCell>
-                                        <TableCell className="text-right font-mono">{totals.debit.toFixed(2)}</TableCell>
-                                        <TableCell className="text-right font-mono">{totals.credit.toFixed(2)}</TableCell>
-                                    </TableRow>
-                                </UiTableFooter>
-                            </Table>
-                        </div>
-                         {Math.abs(totals.debit - totals.credit) > 0.01 && (
-                            <p className="text-sm text-destructive text-center pt-2">Advertencia: El asiento está descuadrado. Revisa las fórmulas de la plantilla.</p>
-                        )}
-                    </div>
-                )}
-                 <p className="text-xs text-muted-foreground pt-4">
-                    Herramienta de simulación basada en el PCGE 2020. Los cálculos son genéricos. Consultar siempre con un profesional contable.
-                 </p>
-            </CardContent>
-            <CardFooter>
-                 <p className="text-xs text-muted-foreground w-full text-center">
-                 </p>
-            </CardFooter>
-        </Card>
-    );
-}
-
-interface AddTemplateFormProps {
-    onSubmit: (template: Template) => boolean;
-}
-
-const formulaOptions = [
-    { value: "0", label: "Ninguno" },
-    { value: "{{base}}", label: "Base Imponible" },
-    { value: "{{igv}}", label: "IGV" },
-    { value: "{{total}}", label: "Total" },
-    { value: "{{costo}}", label: "Costo (50% Base)" },
-]
-
-function AddTemplateForm({ onSubmit }: AddTemplateFormProps) {
-    const initialEntryState = { account: "", description: "", debit: "0", credit: "0" };
-    const [name, setName] = useState("");
-    const [entries, setEntries] = useState<TemplateEntry[]>([initialEntryState]);
-
-    const handleEntryChange = (index: number, field: keyof TemplateEntry, value: string) => {
-        const newEntries = [...entries];
-        newEntries[index][field] = value;
-        
-        // Ensure only one of debit/credit has a value other than "0"
-        if (field === 'debit' && value !== '0') {
-            newEntries[index]['credit'] = '0';
-        } else if (field === 'credit' && value !== '0') {
-            newEntries[index]['debit'] = '0';
-        }
-
-        setEntries(newEntries);
-    };
-
-    const addEntryRow = () => {
-        setEntries([...entries, initialEntryState]);
-    };
-
-    const removeEntryRow = (index: number) => {
-        if (entries.length > 1) {
-            setEntries(entries.filter((_, i) => i !== index));
-        }
-    };
-
-    const handleSubmit = () => {
-        if (!name.trim()) {
-            alert("El nombre de la plantilla es obligatorio.");
-            return;
-        }
-        if (entries.some(e => !e.account.trim() || !e.description.trim() || (e.debit === '0' && e.credit === '0'))) {
-            alert("Todas las filas deben tener cuenta, descripción y una selección en Debe o Haber.");
-            return;
-        }
-
-        const newTemplate = {
-            name,
-            value: name.trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''),
-            entries
-        };
-        
-        const success = onSubmit(newTemplate);
-        
-        if (success) {
-            setName("");
-            setEntries([initialEntryState]);
-        }
-    };
-    
-    return (
-        <div className="space-y-4">
-            <h4 className="font-semibold text-lg">Añadir Nueva Plantilla</h4>
+      {/* Editor de plantillas propias */}
+      {editing ? (
+        <Card className="border-primary/40">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Editar plantilla personalizada</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label htmlFor="tpl-name">Nombre</Label>
+                <Input id="tpl-name" value={editing.nombre} onChange={e => setEditing({ ...editing, nombre: e.target.value })} className="h-10" />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="tpl-glosa">Glosa</Label>
+                <Input id="tpl-glosa" value={editing.glosa} onChange={e => setEditing({ ...editing, glosa: e.target.value })} className="h-10" />
+              </div>
+            </div>
             <div className="space-y-2">
-                <Label htmlFor="template-name">Nombre de la Plantilla</Label>
-                <Input id="template-name" value={name} onChange={e => setName(e.target.value)} placeholder="Ej: Venta con Detracción"/>
-            </div>
-            
-            <div className="space-y-3">
-                 <div className="flex items-center justify-between">
-                    <Label>Líneas del Asiento</Label>
-                    <Button variant="ghost" size="icon" onClick={addEntryRow} className="h-9 w-9 text-muted-foreground hover:text-primary shrink-0"><Plus className="h-4 w-4"/></Button>
+              {editing.lineas.map((line, i) => (
+                <div key={i} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-md border p-2">
+                  <Input
+                    aria-label="Cuenta PCGE"
+                    placeholder="Cuenta"
+                    value={line.cuenta}
+                    onChange={e => {
+                      const next = [...editing.lineas];
+                      next[i] = { ...next[i], cuenta: e.target.value };
+                      setEditing({ ...editing, lineas: next });
+                    }}
+                    className="sm:col-span-2 h-9 font-mono"
+                  />
+                  <Input
+                    aria-label="Descripción de cuenta"
+                    placeholder="Descripción"
+                    value={line.descripcion}
+                    onChange={e => {
+                      const next = [...editing.lineas];
+                      next[i] = { ...next[i], descripcion: e.target.value };
+                      setEditing({ ...editing, lineas: next });
+                    }}
+                    className="sm:col-span-4 h-9"
+                  />
+                  <Select
+                    value={line.lado}
+                    onValueChange={v => {
+                      const next = [...editing.lineas];
+                      next[i] = { ...next[i], lado: v as 'DEBE' | 'HABER' };
+                      setEditing({ ...editing, lineas: next });
+                    }}
+                  >
+                    <SelectTrigger className="sm:col-span-2 h-9"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="DEBE">DEBE</SelectItem>
+                      <SelectItem value="HABER">HABER</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    aria-label="Fórmula (TOTAL, BASE, IGV)"
+                    placeholder="BASE"
+                    value={line.formula}
+                    onChange={e => {
+                      const next = [...editing.lineas];
+                      next[i] = { ...next[i], formula: e.target.value };
+                      setEditing({ ...editing, lineas: next });
+                    }}
+                    className="sm:col-span-3 h-9 font-mono"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Quitar línea"
+                    className="sm:col-span-1 h-9 w-9 text-destructive"
+                    onClick={() => setEditing({ ...editing, lineas: editing.lineas.filter((_, idx) => idx !== i) })}
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden />
+                  </Button>
                 </div>
-                <div className="space-y-2">
-                    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 mb-1 text-xs text-muted-foreground">
-                        <Label>Cuenta</Label>
-                        <Label>Descripción</Label>
-                        <Label className="text-right">Debe</Label>
-                        <Label className="text-right">Haber</Label>
-                    </div>
-                    {entries.map((entry, index) => (
-                        <div key={index} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] gap-2 items-center">
-                            <Input placeholder="Cuenta" value={entry.account} onChange={e => handleEntryChange(index, 'account', e.target.value)} className="text-xs h-9"/>
-                            <Input placeholder="Descripción" value={entry.description} onChange={e => handleEntryChange(index, 'description', e.target.value)} className="text-xs h-9"/>
-                            
-                            <Select value={entry.debit} onValueChange={value => handleEntryChange(index, 'debit', value)}>
-                                <SelectTrigger className="text-xs h-9"><SelectValue /></SelectTrigger>
-                                <SelectContent>
-                                    {formulaOptions.map(opt => <SelectItem key={`d-${opt.value}`} value={opt.value}>{opt.label}</SelectItem>)}
-                                </SelectContent>
-                            </Select>
-
-                            <Select value={entry.credit} onValueChange={value => handleEntryChange(index, 'credit', value)}>
-                                <SelectTrigger className="text-xs h-9"><SelectValue /></SelectTrigger>
-                                <SelectContent>
-                                    {formulaOptions.map(opt => <SelectItem key={`c-${opt.value}`} value={opt.value}>{opt.label}</SelectItem>)}
-                                </SelectContent>
-                            </Select>
-
-                            <Button variant="ghost" size="icon" onClick={() => removeEntryRow(index)} disabled={entries.length === 1} className="h-9 w-9 text-muted-foreground hover:text-destructive shrink-0"><Trash2 className="h-4 w-4"/></Button>
-                        </div>
-                    ))}
-                </div>
+              ))}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setEditing({
+                    ...editing,
+                    lineas: [...editing.lineas, { cuenta: '', descripcion: '', lado: 'DEBE', formula: 'TOTAL' }],
+                  })
+                }
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" aria-hidden /> Añadir línea
+              </Button>
             </div>
-             <DialogFooter className="pt-4">
-                <Button onClick={handleSubmit} className="w-full">Guardar Plantilla</Button>
-             </DialogFooter>
-        </div>
-    )
+            <div className="flex gap-2 pt-2">
+              <Button type="button" onClick={handleSaveCustom} className="h-10">Guardar plantilla</Button>
+              <Button type="button" variant="outline" onClick={() => setEditing(null)} className="h-10 gap-1">
+                <RotateCcw className="h-4 w-4" aria-hidden /> Cancelar
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Tabla del asiento */}
+      <Card>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3">
+          <div>
+            <CardTitle className="text-base">{activeTemplate.nombre}</CardTitle>
+            <CardDescription className="text-xs">Glosa: {activeTemplate.glosa}</CardDescription>
+          </div>
+          <Badge variant={computed.balanced ? 'secondary' : 'destructive'} className="gap-1.5 self-start sm:self-center">
+            {computed.balanced ? <CheckCircle2 className="h-3.5 w-3.5 text-accent-accessible" aria-hidden /> : <AlertTriangle className="h-3.5 w-3.5" aria-hidden />}
+            {computed.balanced ? 'Partida doble cuadrada' : 'Asiento descuadrado'}
+          </Badge>
+        </CardHeader>
+        <CardContent className="p-0 sm:p-6 sm:pt-0">
+          <div className="table-scroll-container">
+            <table className="w-full text-sm border-collapse min-w-[500px]">
+              <thead>
+                <tr className="bg-secondary text-left border-b">
+                  <th className="p-2.5 font-bold">Cuenta</th>
+                  <th className="p-2.5 font-bold">Descripción</th>
+                  <th className="p-2.5 font-bold text-right">Debe</th>
+                  <th className="p-2.5 font-bold text-right">Haber</th>
+                </tr>
+              </thead>
+              <tbody>
+                {computed.lines.map((l, idx) => (
+                  <tr key={idx} className="border-b">
+                    <td className="p-2.5 font-mono font-semibold">{l.cuenta}</td>
+                    <td className="p-2.5">
+                      {l.descripcion}
+                      {l.error ? <span className="ml-2 text-xs text-destructive">(Fórmula inválida)</span> : null}
+                    </td>
+                    <td className="p-2.5 text-right tabular-nums">{l.lado === 'DEBE' ? formatPEN(l.monto) : ''}</td>
+                    <td className="p-2.5 text-right tabular-nums">{l.lado === 'HABER' ? formatPEN(l.monto) : ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-muted/50 font-bold border-t">
+                  <td className="p-2.5" colSpan={2}>TOTALES</td>
+                  <td className="p-2.5 text-right tabular-nums">{formatPEN(computed.debe)}</td>
+                  <td className="p-2.5 text-right tabular-nums">{formatPEN(computed.haber)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
 }
-
-    

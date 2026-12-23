@@ -1,200 +1,164 @@
-
 "use client";
 
-import React, { useState, useMemo } from 'react';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import React, { useMemo } from 'react';
+import { Clock, AlertTriangle } from 'lucide-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Button } from '@/components/ui/button';
-import { useDebounce } from '@/hooks/use-debounce';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Calendar as CalendarIcon } from 'lucide-react';
-import { Calendar } from '@/components/ui/calendar';
-import { format, differenceInDays, parse, isValid, parseISO } from 'date-fns';
-import { es } from 'date-fns/locale';
-import { cn } from '@/lib/utils';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useLocalStorage } from '@/hooks/use-local-storage';
-
-// Tasa de Interés Moratorio (TIM) Mensual y Diaria
-const TIM_MENSUAL = 0.009; // 0.9%
-const TIM_DIARIA = TIM_MENSUAL / 30;
-
-const DateInput = ({ value, onChange }: { value?: Date; onChange: (date?: Date) => void }) => {
-    const [stringValue, setStringValue] = useState(value ? format(value, 'dd/MM/yyyy') : '');
-    const [popoverOpen, setPopoverOpen] = useState(false);
-
-    React.useEffect(() => {
-        if (value) {
-            const formattedDate = format(value, 'dd/MM/yyyy');
-            if (formattedDate !== stringValue) {
-                setStringValue(formattedDate);
-            }
-        } else {
-            setStringValue('');
-        }
-    }, [value]);
-
-    const handleStringChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        setStringValue(e.target.value);
-    };
-
-    const handleBlur = () => {
-        let parsedDate = parse(stringValue, 'dd/MM/yyyy', new Date());
-        if (!isValid(parsedDate)) {
-            parsedDate = parse(stringValue, 'dd-MM-yyyy', new Date());
-        }
-
-        if (isValid(parsedDate)) {
-            onChange(parsedDate);
-        } else {
-             onChange(undefined);
-        }
-    };
-    
-    const handleDateSelect = (date?: Date) => {
-        if(date){
-            onChange(date);
-        } else {
-            onChange(undefined);
-        }
-        setPopoverOpen(false);
-    };
-
-    return (
-        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-            <div className="relative">
-                <Input
-                    type="text"
-                    placeholder="dd/mm/aaaa"
-                    value={stringValue}
-                    onChange={handleStringChange}
-                    onBlur={handleBlur}
-                    className="pr-10"
-                />
-                <PopoverTrigger asChild>
-                    <Button variant="ghost" size="icon" className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7 text-muted-foreground">
-                        <CalendarIcon className="h-4 w-4" />
-                        <span className="sr-only">Abrir calendario</span>
-                    </Button>
-                </PopoverTrigger>
-            </div>
-            <PopoverContent className="w-auto p-0">
-                <Calendar
-                    mode="single"
-                    selected={value}
-                    onSelect={handleDateSelect}
-                    initialFocus
-                    locale={es}
-                    captionLayout="dropdown-buttons"
-                    fromYear={1990}
-                    toYear={new Date().getFullYear() + 5}
-                />
-            </PopoverContent>
-        </Popover>
-    );
-};
-
+import { calculateTim, isLeapYear } from '@/lib/calculators';
+import { formatPEN, parseLocalizedNumber } from '@/lib/format';
+import { TIM_HISTORY } from '@/lib/peruTaxData';
 
 export function InteresesMoratoriosCalculator() {
-    const [tributoInsolutoStr, setTributoInsolutoStr] = useLocalStorage("intereses-tributo", "");
-    const [fechaVencimientoStr, setFechaVencimientoStr] = useLocalStorage<string | undefined>("intereses-fecha-venc", undefined);
-    const [fechaPagoStr, setFechaPagoStr] = useLocalStorage<string | undefined>("intereses-fecha-pago", undefined);
+  const [montoStr, setMontoStr] = useLocalStorage('tim-monto-v2', '1000');
+  const [vencStr, setVencStr] = useLocalStorage('tim-vencimiento-v2', '2026-10-16');
+  const [pagoStr, setPagoStr] = useLocalStorage('tim-pago-v2', '2026-11-15');
 
-    const fechaVencimiento = useMemo(() => fechaVencimientoStr ? parseISO(fechaVencimientoStr) : undefined, [fechaVencimientoStr]);
-    const fechaPago = useMemo(() => fechaPagoStr ? parseISO(fechaPagoStr) : undefined, [fechaPagoStr]);
+  const result = useMemo(
+    () =>
+      calculateTim({
+        monto: parseLocalizedNumber(montoStr),
+        fechaVencimiento: vencStr,
+        fechaPago: pagoStr,
+      }),
+    [montoStr, vencStr, pagoStr]
+  );
 
-    const setFechaVencimiento = (date?: Date) => setFechaVencimientoStr(date?.toISOString());
-    const setFechaPago = (date?: Date) => setFechaPagoStr(date?.toISOString());
+  const touchesLeap = useMemo(() => {
+    const y1 = Number.parseInt(vencStr.slice(0, 4), 10);
+    const y2 = Number.parseInt(pagoStr.slice(0, 4), 10);
+    if (!Number.isFinite(y1) || !Number.isFinite(y2)) return false;
+    for (let y = y1; y <= y2; y += 1) {
+      if (isLeapYear(y)) return true;
+    }
+    return false;
+  }, [vencStr, pagoStr]);
 
-    const debouncedTributo = useDebounce(tributoInsolutoStr, 300);
-
-    const { calculation, error } = useMemo(() => {
-        const tributo = parseFloat(debouncedTributo) || 0;
-        if (!fechaVencimiento || !fechaPago) {
-            return { calculation: { diasAtraso: 0, interesCalculado: 0 }, error: null };
-        }
-
-        if (fechaPago < fechaVencimiento) {
-             return { 
-                calculation: { diasAtraso: 0, interesCalculado: 0 },
-                error: 'La fecha de pago no puede ser anterior a la fecha de vencimiento.' 
-            };
-        }
-
-        const diasAtraso = differenceInDays(fechaPago, fechaVencimiento);
-        const interesCalculado = tributo * TIM_DIARIA * diasAtraso;
-        
-        return { 
-            calculation: { diasAtraso, interesCalculado }, 
-            error: null 
-        };
-    }, [debouncedTributo, fechaVencimiento, fechaPago]);
-
-    const totalAPagar = (parseFloat(debouncedTributo) || 0) + calculation.interesCalculado;
-    const inputsFilled = debouncedTributo && parseFloat(debouncedTributo) > 0 && fechaVencimiento && fechaPago;
-
-    return (
-        <Card className="flex flex-col h-full">
-            <CardHeader>
-                <CardTitle>Calculadora de Intereses Moratorios</CardTitle>
-                <CardDescription>Calcula el interés moratorio (TIM) de una deuda tributaria.</CardDescription>
-            </CardHeader>
-            <CardContent className="grid grid-cols-1 lg:grid-cols-2 gap-4 lg:gap-8 flex-grow">
-                <div className="space-y-4">
-                    <h4 className="text-md font-semibold text-primary">Parámetros del Cálculo</h4>
-                    <div className="space-y-2">
-                        <Label htmlFor="tributo">Monto de la Deuda o Multa (S/)</Label>
-                        <Input id="tributo" type="number" value={tributoInsolutoStr} onChange={e => setTributoInsolutoStr(e.target.value)} placeholder="Ej: 1000.00" />
-                    </div>
-                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                        <div className="space-y-2">
-                            <Label htmlFor="fecha-vencimiento">Fecha de Vencimiento</Label>
-                             <DateInput value={fechaVencimiento} onChange={setFechaVencimiento} />
-                        </div>
-                        <div className="space-y-2">
-                            <Label htmlFor="fecha-pago">Fecha de Pago (o actual)</Label>
-                             <DateInput value={fechaPago} onChange={setFechaPago} />
-                        </div>
-                    </div>
-                    <p className="text-xs text-muted-foreground pt-4">
-                       Este cálculo es referencial y se basa en las Tasas de Interés Moratorio (TIM) publicadas por SUNAT. Verifique siempre la normativa vigente y consulte a un profesional.
-                    </p>
-                </div>
-                <div className="bg-muted/50 p-4 sm:p-6 rounded-lg space-y-3 sm:space-y-4 flex flex-col justify-center h-full">
-                    <h3 className="text-lg font-semibold text-center">Resultado</h3>
-                     {!inputsFilled ? (
-                        <p className="text-center text-muted-foreground">Ingrese todos los datos para ver el cálculo.</p>
-                     ) : error ? (
-                         <Alert variant="destructive">
-                            <AlertTitle>Error de Validación</AlertTitle>
-                            <AlertDescription>{error}</AlertDescription>
-                        </Alert>
-                     ) : (
-                        <>
-                            <ResultItem label="Días de Atraso" value={`${calculation.diasAtraso} días`} />
-                            <ResultItem label="Tasa de Interés Moratorio (TIM) Diaria" value={`${(TIM_DIARIA * 100).toFixed(4)}%`} />
-                           <ResultItem label="Interés Moratorio Calculado" value={`S/ ${calculation.interesCalculado.toFixed(2)}`} />
-                           <hr/>
-                           <ResultItem label="Total a Pagar" value={`S/ ${totalAPagar.toFixed(2)}`} isPrimary />
-                        </>
-                     )}
-                </div>
-            </CardContent>
-             <CardFooter>
-                 <p className="text-xs text-muted-foreground w-full text-center">
-                </p>
-            </CardFooter>
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <Card className="lg:col-span-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <Clock className="h-5 w-5 text-primary" aria-hidden />
+              Datos de la deuda tributaria
+            </CardTitle>
+            <CardDescription>
+              Aplica tramos históricos verificados de la TIM (desde julio 2001) con días calendario exactos (incluye 29 de febrero en años bisiestos).
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="tim-monto">Tributo o multa insoluta (S/)</Label>
+              <Input id="tim-monto" inputMode="decimal" value={montoStr} onChange={e => setMontoStr(e.target.value)} className="h-11 tabular-nums" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="tim-venc">Fecha de vencimiento</Label>
+                <Input id="tim-venc" type="date" value={vencStr} onChange={e => setVencStr(e.target.value)} className="h-11 tabular-nums" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="tim-pago">Fecha proyectada de pago</Label>
+                <Input id="tim-pago" type="date" value={pagoStr} onChange={e => setPagoStr(e.target.value)} className="h-11 tabular-nums" />
+              </div>
+            </div>
+            {touchesLeap ? (
+              <p className="text-xs text-muted-foreground">
+                El rango seleccionado incluye año bisiesto; los días se cuentan por calendario UTC exacto.
+              </p>
+            ) : null}
+          </CardContent>
         </Card>
-    );
-}
 
+        <Card className="lg:col-span-6 border-primary/30">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-lg">Resultado moratorio</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3" aria-live="polite">
+            {!result.ok ? (
+              <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm flex gap-2">
+                <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" aria-hidden />
+                <span>{result.error}</span>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg border bg-muted/30 p-3">
+                    <p className="text-xs text-muted-foreground">Días mora</p>
+                    <p className="text-xl font-bold tabular-nums">{result.diasMora}</p>
+                  </div>
+                  <div className="rounded-lg border bg-muted/30 p-3">
+                    <p className="text-xs text-muted-foreground">Intereses TIM</p>
+                    <p className="text-lg font-bold tabular-nums text-foreground">{formatPEN(result.intereses)}</p>
+                  </div>
+                  <div className="rounded-lg border border-primary/40 bg-primary/5 p-3">
+                    <p className="text-xs font-semibold text-primary">Total</p>
+                    <p className="text-lg font-bold tabular-nums text-primary">{formatPEN(result.total)}</p>
+                  </div>
+                </div>
 
-const ResultItem = ({ label, value, isPrimary = false }: { label: string; value: string; isPrimary?: boolean }) => (
-    <div className="flex items-center justify-between">
-        <p className={`text-sm ${isPrimary ? 'font-semibold' : 'text-muted-foreground'}`}>{label}</p>
-        <p className={`text-lg font-bold ${isPrimary ? 'text-primary' : ''}`}>{value}</p>
+                {result.tramos.length > 0 ? (
+                  <div className="table-scroll-container">
+                    <table className="w-full text-xs border-collapse min-w-[440px]">
+                      <thead>
+                        <tr className="bg-secondary text-left border-b">
+                          <th className="p-2">Tramo</th>
+                          <th className="p-2 text-right">Días</th>
+                          <th className="p-2 text-right">TIM mens.</th>
+                          <th className="p-2 text-right">Interés</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.tramos.map((t, i) => (
+                          <tr key={i} className="border-b">
+                            <td className="p-2 tabular-nums">{t.desde} al {t.hasta}</td>
+                            <td className="p-2 text-right tabular-nums">{t.dias}</td>
+                            <td className="p-2 text-right tabular-nums">{t.timMensualPct.toFixed(3)}%</td>
+                            <td className="p-2 text-right tabular-nums font-semibold">{formatPEN(t.interes)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-sm text-accent-accessible font-medium">Sin días de mora (pago dentro del vencimiento).</p>
+                )}
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-bold">Histórico oficial TIM (Moneda Nacional)</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0 sm:p-6 sm:pt-0">
+          <div className="table-scroll-container">
+            <table className="w-full text-xs border-collapse min-w-[400px]">
+              <thead>
+                <tr className="bg-muted text-left border-b">
+                  <th className="p-2">Vigente desde</th>
+                  <th className="p-2 text-right">TIM Mensual</th>
+                  <th className="p-2 text-right">TIM Diaria</th>
+                  <th className="p-2">Norma</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...TIM_HISTORY].reverse().map(row => (
+                  <tr key={row.effectiveFrom} className="border-b">
+                    <td className="p-2 tabular-nums">{row.effectiveFrom}</td>
+                    <td className="p-2 text-right tabular-nums">{(row.monthlyRate * 100).toFixed(2)}%</td>
+                    <td className="p-2 text-right tabular-nums">{((row.monthlyRate / 30) * 100).toFixed(4)}%</td>
+                    <td className="p-2 text-muted-foreground">{row.norma}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
     </div>
-);
-
-  
+  );
+}

@@ -1,6 +1,7 @@
-"use client"
+"use client";
 
-import { useState } from "react"
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   Dialog,
   DialogContent,
@@ -8,518 +9,293 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-} from "@/components/ui/dialog"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
-import { Separator } from "@/components/ui/separator"
-import { ScrollArea } from "@/components/ui/scroll-area"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import { 
-  Settings, 
-  Info, 
-  Calculator, 
-  TrendingUp, 
-  FileText, 
-  Search, 
-  Keyboard, 
-  Mail, 
-  ExternalLink,
-  Lightbulb,
-  BookOpen,
-  Zap,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Separator } from '@/components/ui/separator';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import {
+  Settings,
+  KeyRound,
+  Trash2,
   Shield,
-  Clock,
-  Users,
-  Send,
-  Heart,
-  CreditCard,
-  X
-} from "lucide-react"
-import { ThemeToggle } from "./ThemeToggle"
-import { Label } from "./ui/label"
+  ExternalLink,
+  BookOpen,
+} from 'lucide-react';
+import { ThemeToggle } from './ThemeToggle';
+import { CATALOGO_HERRAMIENTAS } from '@/lib/catalogo';
+import { ToolIcon } from './ToolIcon';
+import { TC_WIDGET_PREF_KEY } from './GlobalTcWidget';
+import {
+  getSavedProKey,
+  setSavedProKey,
+  maskApiKey,
+  fetchQuotaStatus,
+  RUC_CACHE_STORAGE,
+} from '@/lib/biluzApi';
 
 export function SettingsModal() {
-  const tools = [
-    {
-      name: "Dashboard Financiero",
-      description: "Visualiza y analiza tus métricas financieras con gráficos interactivos y reportes detallados.",
-      icon: TrendingUp,
-      category: "Análisis"
-    },
-    {
-      name: "Calculadora de Préstamos",
-      description: "Calcula cuotas, intereses y genera tablas de amortización para diferentes tipos de préstamos.",
-      icon: Calculator,
-      category: "Calculadoras"
-    },
-    {
-      name: "Asientos Contables",
-      description: "Genera y gestiona asientos contables automáticamente con validaciones integradas.",
-      icon: FileText,
-      category: "Contabilidad"
+  const [open, setOpen] = useState(false);
+  const [tcEnabled, setTcEnabled] = useState(true);
+  const [proKeyInput, setProKeyInput] = useState('');
+  const [savedMasked, setSavedMasked] = useState('');
+  const [apiStatus, setApiStatus] = useState<string | null>(null);
+  const [testingKey, setTestingKey] = useState(false);
+  const [clearNotice, setClearNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    try {
+      setTcEnabled(window.localStorage.getItem(TC_WIDGET_PREF_KEY) !== 'false');
+      setSavedMasked(maskApiKey(getSavedProKey()));
+    } catch {
+      setTcEnabled(true);
     }
-  ]
+  }, [open]);
 
-
-
-  const tips = [
-    {
-      title: "Modo Oscuro",
-      description: "Cambia entre tema claro y oscuro para reducir la fatiga visual durante sesiones largas.",
-      icon: Shield
-    },
-    {
-      title: "Datos Persistentes",
-      description: "Tus cálculos y configuraciones se guardan automáticamente en tu navegador.",
-      icon: Clock
-    },
-    {
-      title: "Responsive Design",
-      description: "Todas las herramientas están optimizadas para funcionar en móviles y tablets.",
-      icon: Zap
-    },
-    {
-      title: "Extensión Chrome",
-      description: "Instala nuestra extensión para acceso rápido desde cualquier página web.",
-      icon: ExternalLink
+  const toggleTcWidget = (checked: boolean) => {
+    setTcEnabled(checked);
+    try {
+      window.localStorage.setItem(TC_WIDGET_PREF_KEY, checked ? 'true' : 'false');
+      window.dispatchEvent(new Event('biluz-tc-pref-changed'));
+    } catch {
+      // ignorar
     }
-  ]
-
-  const getCurrentDate = () => {
-    const now = new Date();
-    const months = [
-      'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
-      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
-    ];
-    return `${months[now.getMonth()]} ${now.getFullYear()}`;
   };
 
-  // Estados para el minichat de soporte
-  const [showSupportChat, setShowSupportChat] = useState(false)
-  const [showSuggestionForm, setShowSuggestionForm] = useState(false)
-  const [supportMessage, setSupportMessage] = useState('')
-  const [suggestionMessage, setSuggestionMessage] = useState('')
-  const [userEmail, setUserEmail] = useState('')
-  const [userName, setUserName] = useState('')
+  const handleSaveProKey = async () => {
+    const clean = proKeyInput.trim();
+    if (!clean) return;
+    setTestingKey(true);
+    setApiStatus(null);
+    const res = await fetchQuotaStatus({ overrideKey: clean });
+    setTestingKey(false);
+    if (!res.ok) {
+      setApiStatus(`No se guardó: ${res.error}`);
+      return;
+    }
+    setSavedProKey(clean);
+    setSavedMasked(maskApiKey(clean));
+    setProKeyInput('');
+    setApiStatus(
+      `Clave verificada (${res.quota.plan || 'PRO'}). Disponibles RUC: ${res.quota.rucRestantes ?? '—'}, CPE: ${res.quota.cpeRestantes ?? '—'}.`
+    );
+  };
 
-  // Función para enviar mensaje de soporte
-  const handleSendSupport = () => {
-    const subject = encodeURIComponent('Soporte Técnico - Herramientas Contables Biluz')
-    const body = encodeURIComponent(`Nombre: ${userName}\nEmail: ${userEmail}\n\nMensaje:\n${supportMessage}`)
-    window.open(`mailto:avivarfa@gmail.com?subject=${subject}&body=${body}`)
-    setSupportMessage('')
-    setUserEmail('')
-    setUserName('')
-    setShowSupportChat(false)
-  }
+  const handleRemoveProKey = () => {
+    setSavedProKey('');
+    setSavedMasked('');
+    setApiStatus('Clave PRO eliminada. Se volverá a usar la cuota gratuita por IP.');
+  };
 
-  // Función para enviar sugerencia
-  const handleSendSuggestion = () => {
-    const subject = encodeURIComponent('Sugerencia - Herramientas Contables Biluz')
-    const body = encodeURIComponent(`Nombre: ${userName}\nEmail: ${userEmail}\n\nSugerencia:\n${suggestionMessage}`)
-    window.open(`mailto:avivarfa@gmail.com?subject=${subject}&body=${body}`)
-    setSuggestionMessage('')
-    setUserEmail('')
-    setUserName('')
-    setShowSuggestionForm(false)
-  }
+  const handleClearSensitiveCaches = () => {
+    try {
+      window.localStorage.removeItem(RUC_CACHE_STORAGE);
+      window.localStorage.removeItem('biluz_sire_optin_v2');
+      window.localStorage.removeItem('sire-compras-data');
+      window.localStorage.removeItem('sire-ventas-data');
+      setClearNotice('Se eliminaron cachés opcionales de RUC y SIRE almacenados en este navegador.');
+    } catch {
+      setClearNotice('No se pudo acceder al almacenamiento local.');
+    }
+  };
 
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="ghost" size="icon">
-          <Settings className="h-5 w-5" />
-          <span className="sr-only">Abrir información y ayuda</span>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-10 w-10"
+          aria-label="Abrir configuración y guía de herramientas"
+        >
+          <Settings className="h-5 w-5" aria-hidden />
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-[800px] max-h-[90vh]">
+      <DialogContent className="sm:max-w-[760px] max-h-[90vh]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Info className="h-5 w-5" />
-            Centro de Ayuda e Información
+          <DialogTitle className="flex items-center gap-2 text-foreground">
+            <Settings className="h-5 w-5 text-primary" aria-hidden />
+            Configuración y Guía BILUZ
           </DialogTitle>
           <DialogDescription>
-            Descubre todas las funcionalidades y aprende a sacar el máximo provecho de nuestras herramientas contables.
+            Ajustes locales, guía de las {CATALOGO_HERRAMIENTAS.length} herramientas y clave API opcional.
           </DialogDescription>
         </DialogHeader>
-        
-        <Tabs defaultValue="overview" className="w-full">
-          <TabsList className="grid w-full grid-cols-4">
-            <TabsTrigger value="overview">Resumen</TabsTrigger>
-            <TabsTrigger value="tools">Herramientas</TabsTrigger>
-            <TabsTrigger value="tips">Consejos</TabsTrigger>
-            <TabsTrigger value="settings">Ajustes</TabsTrigger>
+
+        <Tabs defaultValue="settings" className="w-full">
+          <TabsList className="grid w-full grid-cols-3 h-auto">
+            <TabsTrigger value="settings" className="min-h-[40px]">Ajustes</TabsTrigger>
+            <TabsTrigger value="tools" className="min-h-[40px]">Guía ({CATALOGO_HERRAMIENTAS.length})</TabsTrigger>
+            <TabsTrigger value="privacy" className="min-h-[40px]">Privacidad</TabsTrigger>
           </TabsList>
-          
-          <ScrollArea className="h-[500px] w-full">
-            <TabsContent value="overview" className="space-y-4 mt-4">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <BookOpen className="h-5 w-5" />
-                    Bienvenido a Herramientas Contables Biluz
-                  </CardTitle>
-                  <CardDescription>
-                    Tu suite completa de herramientas financieras y contables
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <h4 className="font-semibold flex items-center gap-2">
-                        <Zap className="h-4 w-4" />
-                        Características Principales
-                      </h4>
-                      <ul className="text-sm space-y-1 text-muted-foreground">
-                        <li>• Calculadoras financieras avanzadas</li>
-                        <li>• Dashboard con métricas en tiempo real</li>
-                        <li>• Generación automática de reportes</li>
-                        <li>• Interfaz responsive y moderna</li>
-                      </ul>
-                    </div>
-                    <div className="space-y-2">
-                      <h4 className="font-semibold flex items-center gap-2">
-                        <Users className="h-4 w-4" />
-                        Ideal Para
-                      </h4>
-                      <ul className="text-sm space-y-1 text-muted-foreground">
-                        <li>• Contadores y asesores fiscales</li>
-                        <li>• Empresarios y emprendedores</li>
-                        <li>• Estudiantes de contabilidad</li>
-                        <li>• Profesionales financieros</li>
-                        <li>• Cualquier persona que maneje finanzas</li>
-                      </ul>
-                    </div>
+
+          <ScrollArea className="h-[460px] w-full pr-2">
+            <TabsContent value="settings" className="space-y-5 mt-4">
+              <div className="flex items-center justify-between gap-4 rounded-lg border p-3.5">
+                <div>
+                  <p className="text-sm font-semibold text-foreground">Apariencia</p>
+                  <p className="text-xs text-muted-foreground">Alterna entre tema claro, oscuro o del sistema.</p>
+                </div>
+                <ThemeToggle />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-lg border p-3.5">
+                <div className="space-y-0.5">
+                  <Label htmlFor="tc-widget-toggle" className="text-sm font-semibold text-foreground">
+                    Mostrar botón global T.C. en la barra superior
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    Acceso rápido a la última cotización publicada por SUNAT.
+                  </p>
+                </div>
+                <Switch id="tc-widget-toggle" checked={tcEnabled} onCheckedChange={toggleTcWidget} />
+              </div>
+
+              <Separator />
+
+              <div className="rounded-lg border p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-accent-accessible" aria-hidden />
+                  <h3 className="text-sm font-bold text-foreground">Clave API PRO (opcional)</h3>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Todas las calculadoras locales y exportaciones son gratuitas sin registro. Si cuentas con una clave API PRO para ampliar consultas RUC/SSCO o CPE, puedes configurarla aquí. Se guarda únicamente en este navegador.
+                </p>
+                {savedMasked ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
+                    <span>
+                      Clave configurada: <code className="font-mono font-semibold">{savedMasked}</code>
+                    </span>
+                    <Button variant="outline" size="sm" className="h-9 text-destructive gap-1" onClick={handleRemoveProKey}>
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                      Quitar
+                    </Button>
                   </div>
-                  
-                  <Separator />
-                  
-                  <div className="bg-gradient-to-r from-primary/10 to-accent/10 p-4 rounded-lg">
-                    <h4 className="font-semibold mb-2 flex items-center gap-2">
-                      <Lightbulb className="h-4 w-4" />
-                      ¿Sabías que?
-                    </h4>
-                    <p className="text-sm text-muted-foreground">
-                      Puedes usar nuestra extensión de Chrome para acceder rápidamente a todas las herramientas 
-                      desde cualquier página web. ¡Instálala desde el dashboard principal!
-                    </p>
+                ) : null}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="flex-1">
+                    <Label htmlFor="settings-pro-key" className="sr-only">Clave API PRO</Label>
+                    <Input
+                      id="settings-pro-key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Ingresa tu clave API PRO..."
+                      value={proKeyInput}
+                      onChange={e => setProKeyInput(e.target.value)}
+                      className="h-10"
+                    />
                   </div>
-                </CardContent>
-              </Card>
+                  <Button
+                    type="button"
+                    className="h-10"
+                    onClick={() => void handleSaveProKey()}
+                    disabled={!proKeyInput.trim() || testingKey}
+                  >
+                    {testingKey ? 'Verificando...' : 'Guardar clave'}
+                  </Button>
+                </div>
+                {apiStatus ? (
+                  <p role="status" className="text-xs text-foreground font-medium">
+                    {apiStatus}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="rounded-lg border bg-muted/30 p-3.5 text-xs text-muted-foreground space-y-1">
+                <p>
+                  <strong>BILUZ Web Tools</strong> — Suite contable independiente (no es portal oficial de SUNAT).
+                </p>
+                <p>
+                  Sitio del estudio:{' '}
+                  <a
+                    href="https://ebiluz.com/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-primary underline hover:no-underline"
+                  >
+                    ebiluz.com
+                  </a>
+                  {' · '}
+                  Soporte:{' '}
+                  <a
+                    href="mailto:avivarfa@gmail.com?subject=Soporte%20BILUZ%20Web%20Tools"
+                    className="text-primary underline hover:no-underline"
+                  >
+                    avivarfa@gmail.com
+                  </a>
+                </p>
+              </div>
             </TabsContent>
-             
-             <TabsContent value="tools" className="space-y-4 mt-4">
-               <Card>
-                 <CardHeader>
-                   <CardTitle className="flex items-center gap-2">
-                     <Calculator className="h-5 w-5" />
-                     Guía de Herramientas
-                   </CardTitle>
-                   <CardDescription>
-                     Conoce en detalle cada una de nuestras herramientas y sus funcionalidades
-                   </CardDescription>
-                 </CardHeader>
-                 <CardContent>
-                   <div className="grid gap-4">
-                     {tools.map((tool, index) => {
-                       const IconComponent = tool.icon
-                       return (
-                         <div key={index} className="flex items-start gap-4 p-4 border rounded-lg hover:bg-muted/50 transition-colors">
-                           <div className="bg-primary/10 p-2 rounded-lg">
-                             <IconComponent className="h-5 w-5 text-primary" />
-                           </div>
-                           <div className="flex-1 space-y-1">
-                             <div className="flex items-center gap-2">
-                               <h4 className="font-semibold">{tool.name}</h4>
-                               <Badge variant="secondary" className="text-xs">{tool.category}</Badge>
-                             </div>
-                             <p className="text-sm text-muted-foreground">{tool.description}</p>
-                           </div>
-                         </div>
-                       )
-                     })}
-                   </div>
-                 </CardContent>
-               </Card>
-             </TabsContent>
-             
 
-             
-             <TabsContent value="tips" className="space-y-4 mt-4">
-               <Card>
-                 <CardHeader>
-                   <CardTitle className="flex items-center gap-2">
-                     <Lightbulb className="h-5 w-5" />
-                     Consejos y Trucos
-                   </CardTitle>
-                   <CardDescription>
-                     Maximiza tu productividad con estos consejos útiles
-                   </CardDescription>
-                 </CardHeader>
-                 <CardContent>
-                   <div className="grid gap-4">
-                     {tips.map((tip, index) => {
-                       const IconComponent = tip.icon
-                       return (
-                         <div key={index} className="flex items-start gap-4 p-4 border rounded-lg">
-                           <div className="bg-accent/10 p-2 rounded-lg">
-                             <IconComponent className="h-5 w-5 text-accent" />
-                           </div>
-                           <div className="flex-1 space-y-1">
-                             <h4 className="font-semibold">{tip.title}</h4>
-                             <p className="text-sm text-muted-foreground">{tip.description}</p>
-                           </div>
-                         </div>
-                       )
-                     })}
-                   </div>
-                   
+            <TabsContent value="tools" className="space-y-3 mt-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <BookOpen className="h-4 w-4 text-primary" aria-hidden />
+                Catálogo completo sincronizado
+              </div>
+              <div className="grid gap-2.5">
+                {CATALOGO_HERRAMIENTAS.map(tool => (
+                  <Link
+                    key={tool.id}
+                    href={`/${tool.slug}`}
+                    onClick={() => setOpen(false)}
+                    className="flex items-start gap-3 rounded-lg border p-3 hover:bg-muted/50 transition-colors"
+                  >
+                    <div className="rounded-md bg-primary/10 p-2 text-primary shrink-0">
+                      <ToolIcon name={tool.iconName} className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm text-foreground">{tool.name}</span>
+                        <Badge variant="secondary" className="text-[11px]">{tool.category}</Badge>
+                        {tool.hasExternalApi ? (
+                          <Badge variant="outline" className="text-[11px] border-biluz-teal/50 text-accent-accessible">
+                            Cuota mensual
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-muted-foreground">{tool.shortDescription}</p>
+                    </div>
+                    <ExternalLink className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-1" aria-hidden />
+                  </Link>
+                ))}
+              </div>
+            </TabsContent>
 
-                 </CardContent>
-               </Card>
-             </TabsContent>
-             
-             <TabsContent value="settings" className="space-y-4 mt-4">
-               <Card>
-                 <CardHeader>
-                   <CardTitle className="flex items-center gap-2">
-                     <Settings className="h-5 w-5" />
-                     Configuración y Soporte
-                   </CardTitle>
-                   <CardDescription>
-                     Personaliza tu experiencia y encuentra ayuda cuando la necesites
-                   </CardDescription>
-                 </CardHeader>
-                 <CardContent className="space-y-6">
-                   <div className="grid grid-cols-4 items-center gap-4">
-                     <Label htmlFor="theme" className="text-right font-semibold">
-                       Apariencia
-                     </Label>
-                     <div id="theme" className="col-span-3">
-                       <div className="relative">
-                         <ThemeToggle />
-                       </div>
-                     </div>
-                   </div>
-                   
-                   <Separator />
-                   
-                   <div className="space-y-4">
-                     <h4 className="font-semibold flex items-center gap-2">
-                       <Mail className="h-4 w-4" />
-                       Contacto y Soporte
-                     </h4>
-                     
-                     <div className="grid gap-3">
-                       <div className="space-y-3">
-                         <div className="flex items-center justify-between p-3 border rounded-lg">
-                           <div>
-                             <p className="font-medium">Soporte Técnico</p>
-                             <p className="text-sm text-muted-foreground">¿Tienes problemas técnicos?</p>
-                           </div>
-                           <Button 
-                             variant="outline" 
-                             size="sm"
-                             onClick={() => setShowSupportChat(!showSupportChat)}
-                           >
-                             <Mail className="h-4 w-4 mr-2" />
-                             Contactar
-                           </Button>
-                         </div>
-                         
-                         {showSupportChat && (
-                           <div className="p-4 border rounded-lg bg-muted/20 space-y-3">
-                             <div className="flex items-center justify-between">
-                               <h5 className="font-medium">Formulario de Soporte</h5>
-                               <Button 
-                                 variant="ghost" 
-                                 size="sm"
-                                 onClick={() => setShowSupportChat(false)}
-                               >
-                                 <X className="h-4 w-4" />
-                               </Button>
-                             </div>
-                             <div className="space-y-3">
-                               <div>
-                                 <Label htmlFor="support-name">Nombre</Label>
-                                 <Input
-                                   id="support-name"
-                                   placeholder="Tu nombre"
-                                   value={userName}
-                                   onChange={(e) => setUserName(e.target.value)}
-                                 />
-                               </div>
-                               <div>
-                                 <Label htmlFor="support-email">Email</Label>
-                                 <Input
-                                   id="support-email"
-                                   type="email"
-                                   placeholder="tu@email.com"
-                                   value={userEmail}
-                                   onChange={(e) => setUserEmail(e.target.value)}
-                                 />
-                               </div>
-                               <div>
-                                 <Label htmlFor="support-message">Describe tu problema</Label>
-                                 <Textarea
-                                   id="support-message"
-                                   placeholder="Describe detalladamente el problema que estás experimentando..."
-                                   value={supportMessage}
-                                   onChange={(e) => setSupportMessage(e.target.value)}
-                                   rows={4}
-                                 />
-                               </div>
-                               <Button 
-                                 onClick={handleSendSupport}
-                                 disabled={!userName || !userEmail || !supportMessage}
-                                 className="w-full"
-                               >
-                                 <Send className="h-4 w-4 mr-2" />
-                                 Enviar Mensaje
-                               </Button>
-                             </div>
-                           </div>
-                         )}
-                       </div>
-                       
-                       <div className="space-y-3">
-                         <div className="flex items-center justify-between p-3 border rounded-lg">
-                           <div>
-                             <p className="font-medium">Sugerencias</p>
-                             <p className="text-sm text-muted-foreground">Comparte tus ideas para mejorar</p>
-                           </div>
-                           <Button 
-                             variant="outline" 
-                             size="sm"
-                             onClick={() => setShowSuggestionForm(!showSuggestionForm)}
-                           >
-                             <Lightbulb className="h-4 w-4 mr-2" />
-                             Enviar Idea
-                           </Button>
-                         </div>
-                         
-                         {showSuggestionForm && (
-                           <div className="p-4 border rounded-lg bg-muted/20 space-y-3">
-                             <div className="flex items-center justify-between">
-                               <h5 className="font-medium">Formulario de Sugerencias</h5>
-                               <Button 
-                                 variant="ghost" 
-                                 size="sm"
-                                 onClick={() => setShowSuggestionForm(false)}
-                               >
-                                 <X className="h-4 w-4" />
-                               </Button>
-                             </div>
-                             <div className="space-y-3">
-                               <div>
-                                 <Label htmlFor="suggestion-name">Nombre</Label>
-                                 <Input
-                                   id="suggestion-name"
-                                   placeholder="Tu nombre"
-                                   value={userName}
-                                   onChange={(e) => setUserName(e.target.value)}
-                                 />
-                               </div>
-                               <div>
-                                 <Label htmlFor="suggestion-email">Email</Label>
-                                 <Input
-                                   id="suggestion-email"
-                                   type="email"
-                                   placeholder="tu@email.com"
-                                   value={userEmail}
-                                   onChange={(e) => setUserEmail(e.target.value)}
-                                 />
-                               </div>
-                               <div>
-                                 <Label htmlFor="suggestion-message">Tu sugerencia</Label>
-                                 <Textarea
-                                   id="suggestion-message"
-                                   placeholder="Comparte tu idea para mejorar nuestras herramientas..."
-                                   value={suggestionMessage}
-                                   onChange={(e) => setSuggestionMessage(e.target.value)}
-                                   rows={4}
-                                 />
-                               </div>
-                               <Button 
-                                 onClick={handleSendSuggestion}
-                                 disabled={!userName || !userEmail || !suggestionMessage}
-                                 className="w-full"
-                               >
-                                 <Send className="h-4 w-4 mr-2" />
-                                 Enviar Sugerencia
-                               </Button>
-                             </div>
-                           </div>
-                         )}
-                       </div>
-                       
-                       <div className="space-y-3">
-                         <div className="p-3 border rounded-lg">
-                           <div className="mb-3">
-                             <p className="font-medium flex items-center gap-2">
-                               <Heart className="h-4 w-4 text-red-500" />
-                               Apoya Nuestro Trabajo
-                             </p>
-                             <p className="text-sm text-muted-foreground">Tu apoyo nos ayuda a seguir mejorando estas herramientas</p>
-                           </div>
-                           
-                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                             <Button 
-                               variant="outline" 
-                               className="h-auto p-4 flex flex-col items-center gap-2"
-                               onClick={() => window.open('https://link.mercadopago.com.pe/vivarfa', '_blank')}
-                             >
-                               <CreditCard className="h-6 w-6 text-blue-600" />
-                               <div className="text-center">
-                                 <p className="font-medium">MercadoPago</p>
-                                 <p className="text-xs text-muted-foreground">Pago seguro en Perú</p>
-                               </div>
-                             </Button>
-                             
-                             <Button 
-                               variant="outline" 
-                               className="h-auto p-4 flex flex-col items-center gap-2"
-                               onClick={() => window.open('https://paypal.me/billcode', '_blank')}
-                             >
-                               <CreditCard className="h-6 w-6 text-blue-500" />
-                               <div className="text-center">
-                                 <p className="font-medium">PayPal</p>
-                                 <p className="text-xs text-muted-foreground">Pago internacional</p>
-                               </div>
-                             </Button>
-                           </div>
-                         </div>
-                       </div>
-                     </div>
-                   </div>
-                   
-                   <Separator />
-                   
-                   <div className="bg-muted/50 p-4 rounded-lg">
-                       <h4 className="font-semibold mb-2">Información de la Aplicación</h4>
-                       <div className="text-sm text-muted-foreground space-y-1">
-                         <p>Versión: 2.0</p>
-                         <p>Última actualización: {getCurrentDate()}</p>
-                         <p>
-                           Desarrollado por:{' '}
-                           <button
-                             onClick={() => window.open('https://www.billcodex.com', '_blank')}
-                             className="text-primary hover:underline font-medium cursor-pointer"
-                           >
-                             BillCodex
-                           </button>
-                         </p>
-                       </div>
-                     </div>
-                 </CardContent>
-               </Card>
-             </TabsContent>
-           </ScrollArea>
-         </Tabs>
-       </DialogContent>
-     </Dialog>
-   )
- }
+            <TabsContent value="privacy" className="space-y-4 mt-4">
+              <div className="rounded-lg border p-4 space-y-2 text-sm">
+                <div className="flex items-center gap-2 font-bold text-foreground">
+                  <Shield className="h-4 w-4 text-accent-accessible" aria-hidden />
+                  Tratamiento local de documentos y datos
+                </div>
+                <ul className="list-disc pl-5 space-y-1.5 text-xs text-muted-foreground">
+                  <li>Los archivos SIRE, XML UBL y PDF se leen localmente en tu navegador; no se suben a servidores de BILUZ.</li>
+                  <li>Los datos sensibles (resultados SIRE o consultas masivas RUC) permanecen en memoria por defecto salvo que actives persistencia local opcional.</li>
+                  <li>Nunca incluimos importes, RUCs de clientes ni documentos en URLs, telemetría ni registros.</li>
+                  <li>Las consultas externas (RUC/SSCO y CPE) informan antes qué campos se envían y el saldo disponible por IP.</li>
+                </ul>
+              </div>
+              <div className="rounded-lg border p-4 space-y-2">
+                <p className="text-sm font-semibold text-foreground">Limpiar cachés opcionales</p>
+                <p className="text-xs text-muted-foreground">
+                  Elimina datos guardados voluntariamente de RUC y SIRE en este navegador (no borra tus plantillas ni accesos rápidos).
+                </p>
+                <Button variant="outline" size="sm" className="h-10 gap-1.5 text-destructive" onClick={handleClearSensitiveCaches}>
+                  <Trash2 className="h-4 w-4" aria-hidden />
+                  Borrar cachés RUC y SIRE
+                </Button>
+                {clearNotice ? (
+                  <p role="status" className="text-xs text-accent-accessible font-medium">{clearNotice}</p>
+                ) : null}
+              </div>
+            </TabsContent>
+          </ScrollArea>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
+  );
+}

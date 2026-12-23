@@ -1,337 +1,190 @@
-
 "use client";
 
-import React, { useState, useMemo } from 'react';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import React, { useMemo } from 'react';
+import { Calculator, Info } from 'lucide-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Button } from '@/components/ui/button';
-import { useDebounce } from '@/hooks/use-debounce';
-import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Calendar as CalendarIcon } from 'lucide-react';
-import { Calendar } from '@/components/ui/calendar';
-import { format, parse, isValid, differenceInDays, getYear, getMonth, getDate, addYears, startOfMonth, lastDayOfMonth, parseISO } from 'date-fns';
-import { es } from 'date-fns/locale';
-import { cn } from '@/lib/utils';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { useLocalStorage } from '@/hooks/use-local-storage';
-
-const ASIGNACION_FAMILIAR_MONTO = 113.00;
-const ESSALUD_BONUS_PERCENTAGE = 0.09;
-const EPS_BONUS_PERCENTAGE = 0.0675;
-
-const REGIMES_CONFIG = {
-    general: { name: 'Régimen General', gratiFactor: 1, ctsFactor: 1, vacationsFactor: 1 },
-    pequena: { name: 'Pequeña Empresa', gratiFactor: 0.5, ctsFactor: 0.5, vacationsFactor: 0.5 },
-    micro: { name: 'Microempresa', gratiFactor: 0, ctsFactor: 0, vacationsFactor: 0 },
-};
-
-const DateInput = ({ value, onChange, label }: { value?: Date; onChange: (date?: Date) => void; label: string; }) => {
-    const [stringValue, setStringValue] = useState(value ? format(value, 'dd/MM/yyyy') : '');
-    const [popoverOpen, setPopoverOpen] = useState(false);
-
-    React.useEffect(() => {
-        if (value) {
-            const formattedDate = format(value, 'dd/MM/yyyy');
-            if (formattedDate !== stringValue) {
-                setStringValue(formattedDate);
-            }
-        } else {
-            setStringValue('');
-        }
-    }, [value]);
-
-    const handleStringChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        setStringValue(e.target.value);
-    };
-
-    const handleBlur = () => {
-        let parsedDate = parse(stringValue, 'dd/MM/yyyy', new Date());
-        if (!isValid(parsedDate)) {
-            parsedDate = parse(stringValue, 'dd-MM-yyyy', new Date());
-        }
-
-        if (isValid(parsedDate)) {
-            onChange(parsedDate);
-        } else {
-             onChange(undefined);
-        }
-    };
-    
-    const handleDateSelect = (date?: Date) => {
-        if(date){
-            onChange(date);
-        } else {
-            onChange(undefined);
-        }
-        setPopoverOpen(false);
-    };
-
-    return (
-        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-            <div className="relative">
-                <Input
-                    type="text"
-                    placeholder="dd/mm/aaaa"
-                    value={stringValue}
-                    onChange={handleStringChange}
-                    onBlur={handleBlur}
-                    className="pr-10"
-                    aria-label={label}
-                />
-                <PopoverTrigger asChild>
-                    <Button variant="ghost" size="icon" className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7 text-muted-foreground">
-                        <CalendarIcon className="h-4 w-4" />
-                        <span className="sr-only">Abrir calendario para {label}</span>
-                    </Button>
-                </PopoverTrigger>
-            </div>
-            <PopoverContent className="w-auto p-0">
-                <Calendar
-                    mode="single"
-                    selected={value}
-                    onSelect={handleDateSelect}
-                    initialFocus
-                    locale={es}
-                    captionLayout="dropdown-buttons"
-                    fromYear={1990}
-                    toYear={new Date().getFullYear() + 5}
-                />
-            </PopoverContent>
-        </Popover>
-    );
-};
-
-
-// --- Funciones de Cálculo ---
-const calculateGratificacion = (fechaInicio: Date, fechaCese: Date, remComputable: number, regimen: string, seguro: string) => {
-    const config = REGIMES_CONFIG[regimen as keyof typeof REGIMES_CONFIG];
-    if (config.gratiFactor === 0) return { total: 0, gratificacionBase: 0, details: "No corresponde para Microempresa." };
-
-    const ceseMonth = getMonth(fechaCese);
-    const ceseYear = getYear(fechaCese);
-    const isPrimerSemestre = ceseMonth < 6; // Ene-Jun
-    
-    const inicioSemestre = isPrimerSemestre ? new Date(ceseYear, 0, 1) : new Date(ceseYear, 6, 1);
-    const periodName = isPrimerSemestre ? "Ene-Jun" : "Jul-Dic";
-
-    const inicioComputo = fechaInicio > inicioSemestre ? fechaInicio : inicioSemestre;
-    if (inicioComputo > fechaCese) {
-        return { total: 0, gratificacionBase: 0, details: "Sin tiempo computable en el semestre." };
-    }
-
-    const mesesCompletos = (getYear(fechaCese) - getYear(inicioComputo)) * 12 + (getMonth(fechaCese) - getMonth(inicioComputo));
-    
-    const gratiCalculada = ((remComputable / 6) * mesesCompletos) * config.gratiFactor;
-    const bonusRate = seguro === 'essalud' ? ESSALUD_BONUS_PERCENTAGE : EPS_BONUS_PERCENTAGE;
-    const bonificacion = gratiCalculada * bonusRate;
-    
-    return {
-        gratificacionBase: gratiCalculada,
-        total: gratiCalculada + bonificacion,
-        details: `Por ${mesesCompletos}m en ${periodName}`,
-    };
-};
-
-const calculateCTS = (fechaInicio: Date, fechaCese: Date, remComputable: number, gratiBase: number, regimen: string) => {
-    const config = REGIMES_CONFIG[regimen as keyof typeof REGIMES_CONFIG];
-    if (config.ctsFactor === 0) return { total: 0, details: "No corresponde para Microempresa." };
-    
-    const remComputableCTS = remComputable + (gratiBase / 6);
-    
-    const ceseMonth = getMonth(fechaCese);
-    let inicioSemestre, periodName;
-
-    if (ceseMonth >= 4 && ceseMonth <= 9) { // Periodo Mayo-Oct
-        inicioSemestre = new Date(getYear(fechaCese), 4, 1);
-        periodName = "May-Oct";
-    } else { // Periodo Nov-Abr
-        const startYear = ceseMonth < 4 ? getYear(fechaCese) - 1 : getYear(fechaCese);
-        inicioSemestre = new Date(startYear, 10, 1);
-        periodName = "Nov-Abr";
-    }
-
-    const inicioComputo = fechaInicio > inicioSemestre ? fechaInicio : inicioSemestre;
-
-    if (inicioComputo >= fechaCese) {
-        return { total: 0, details: "Sin tiempo computable en el período." };
-    }
-    
-    const totalDias = differenceInDays(fechaCese, inicioComputo) + 1;
-    const meses = Math.floor(totalDias / 30);
-    const dias = totalDias % 30;
-
-    const ctsTotal = ((remComputableCTS / 12 * meses) + (remComputableCTS / 360 * dias)) * config.ctsFactor;
-    
-    return {
-        total: ctsTotal,
-        details: `Por ${meses}m y ${dias}d (Per. ${periodName})`
-    };
-};
-
-const calculateVacations = (fechaInicio: Date, fechaCese: Date, remComputable: number, regimen: string) => {
-    const config = REGIMES_CONFIG[regimen as keyof typeof REGIMES_CONFIG];
-    if (config.vacationsFactor === 0) return { total: 0, details: "No corresponde para Microempresa." };
-    
-    let totalDias = differenceInDays(fechaCese, fechaInicio);
-    if(totalDias < 0) totalDias = 0;
-
-    const aniosCompletos = Math.floor(totalDias / 365);
-    const ultimoAniversario = addYears(fechaInicio, aniosCompletos);
-    
-    if (ultimoAniversario > fechaCese) {
-        return { total: 0, details: "Sin récord trunco." };
-    }
-
-    const diasTruncos = differenceInDays(fechaCese, ultimoAniversario);
-    const meses = Math.floor(diasTruncos / 30);
-    const dias = diasTruncos % 30;
-
-    const vacacionesTotal = ((remComputable / 12 * meses) + (remComputable / 360 * dias)) * config.vacationsFactor;
-    
-    return {
-        total: vacacionesTotal,
-        details: `Por ${meses}m y ${dias}d de récord trunco.`
-    };
-};
+import { calculateLiquidacion, type LaborRegimen } from '@/lib/calculators';
+import { formatPEN, parseLocalizedNumber } from '@/lib/format';
 
 export function LiquidacionBeneficiosCalculator() {
-    const [sueldoStr, setSueldoStr] = useLocalStorage("liquidacion-sueldo", "");
-    const [asignacionFamiliar, setAsignacionFamiliar] = useLocalStorage("liquidacion-asig-fam", false);
-    const [promedioVariablesStr, setPromedioVariablesStr] = useLocalStorage("liquidacion-variables", "");
-    const [fechaInicioStr, setFechaInicioStr] = useLocalStorage<string | undefined>("liquidacion-fecha-inicio", undefined);
-    const [fechaCeseStr, setFechaCeseStr] = useLocalStorage<string | undefined>("liquidacion-fecha-cese", undefined);
-    const [regimen, setRegimen] = useLocalStorage("liquidacion-regimen", 'general');
-    const [seguro, setSeguro] = useLocalStorage("liquidacion-seguro", 'essalud');
+  const [sueldoStr, setSueldoStr] = useLocalStorage('liq-sueldo-v2', '2500');
+  const [hasAf, setHasAf] = useLocalStorage<boolean>('liq-af-v2', false);
+  const [hasEps, setHasEps] = useLocalStorage<boolean>('liq-eps-v2', false);
+  const [regimen, setRegimen] = useLocalStorage<LaborRegimen>('liq-regimen-v2', 'general');
+  const [fechaIngreso, setFechaIngreso] = useLocalStorage('liq-ingreso-v2', '2025-01-01');
+  const [fechaCese, setFechaCese] = useLocalStorage('liq-cese-v2', '2026-10-31');
+  const [vacPendDiasStr, setVacPendDiasStr] = useLocalStorage('liq-vacpend-v2', '0');
 
-    const fechaInicio = useMemo(() => fechaInicioStr ? parseISO(fechaInicioStr) : undefined, [fechaInicioStr]);
-    const fechaCese = useMemo(() => fechaCeseStr ? parseISO(fechaCeseStr) : undefined, [fechaCeseStr]);
+  // Remuneración pendiente explícitamente separada para evitar doble suma automática
+  const [incluirRemPend, setIncluirRemPend] = useLocalStorage<boolean>('liq-inc-rempend-v2', false);
+  const [remPendStr, setRemPendStr] = useLocalStorage('liq-rempend-v2', '0');
 
-    const setFechaInicio = (date?: Date) => setFechaInicioStr(date?.toISOString());
-    const setFechaCese = (date?: Date) => setFechaCeseStr(date?.toISOString());
+  const result = useMemo(
+    () =>
+      calculateLiquidacion({
+        sueldoBase: Number.isFinite(parseLocalizedNumber(sueldoStr)) ? parseLocalizedNumber(sueldoStr) : 0,
+        hasAsignacionFamiliar: hasAf,
+        hasEps,
+        regimen,
+        fechaIngreso,
+        fechaCese,
+        diasVacacionesPendientes: Math.max(0, Number.parseInt(vacPendDiasStr, 10) || 0),
+        incluirRemuneracionPendiente: incluirRemPend,
+        remuneracionPendienteImpaga: Number.isFinite(parseLocalizedNumber(remPendStr)) ? parseLocalizedNumber(remPendStr) : 0,
+      }),
+    [sueldoStr, hasAf, hasEps, regimen, fechaIngreso, fechaCese, vacPendDiasStr, incluirRemPend, remPendStr]
+  );
 
-    const debouncedSueldo = useDebounce(sueldoStr, 300);
-    const debouncedPromedioVariables = useDebounce(promedioVariablesStr, 300);
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <Card className="lg:col-span-7">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Calculator className="h-5 w-5 text-primary" aria-hidden />
+            Datos del vínculo laboral
+          </CardTitle>
+          <CardDescription>
+            Usa la RMV oficial según la fecha de cese. La remuneración pendiente solo se suma si confirmas que sigue impaga y no fue incluida aparte.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="liq-ingreso">Fecha de ingreso</Label>
+              <Input id="liq-ingreso" type="date" value={fechaIngreso} onChange={e => setFechaIngreso(e.target.value)} className="h-11 tabular-nums" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="liq-cese">Fecha de cese</Label>
+              <Input id="liq-cese" type="date" value={fechaCese} onChange={e => setFechaCese(e.target.value)} className="h-11 tabular-nums" />
+            </div>
+          </div>
 
-    const areInputsValid = useMemo(() => {
-        return fechaInicio && fechaCese && fechaInicio <= fechaCese && parseFloat(debouncedSueldo) > 0;
-    }, [fechaInicio, fechaCese, debouncedSueldo]);
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="liq-sueldo">Sueldo básico mensual (S/)</Label>
+              <Input id="liq-sueldo" inputMode="decimal" value={sueldoStr} onChange={e => setSueldoStr(e.target.value)} className="h-11 tabular-nums" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="liq-regimen">Régimen laboral</Label>
+              <Select value={regimen} onValueChange={v => setRegimen(v as LaborRegimen)}>
+                <SelectTrigger id="liq-regimen" className="h-11"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="general">Régimen General</SelectItem>
+                  <SelectItem value="pequena">Pequeña Empresa</SelectItem>
+                  <SelectItem value="micro">Microempresa</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
 
-    const calculation = useMemo(() => {
-        if (!areInputsValid) return null;
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="flex items-center gap-3 rounded-lg border p-3">
+              <Switch id="liq-af" checked={hasAf} onCheckedChange={setHasAf} />
+              <Label htmlFor="liq-af" className="text-sm cursor-pointer">
+                Asignación familiar (integra la base)
+              </Label>
+            </div>
+            <div className="flex items-center gap-3 rounded-lg border p-3">
+              <Switch id="liq-eps" checked={hasEps} onCheckedChange={setHasEps} />
+              <Label htmlFor="liq-eps" className="text-sm cursor-pointer">
+                Afiliado a EPS (6.75%)
+              </Label>
+            </div>
+          </div>
 
-        const sueldo = parseFloat(debouncedSueldo) || 0;
-        const asignacion = asignacionFamiliar ? ASIGNACION_FAMILIAR_MONTO : 0;
-        const promedioVariables = parseFloat(debouncedPromedioVariables) || 0;
-        const remComputableBase = sueldo + asignacion + promedioVariables;
+          <div className="space-y-1.5">
+            <Label htmlFor="liq-vacpend">Días de vacaciones vencidas/pendientes (opcional)</Label>
+            <Input id="liq-vacpend" inputMode="numeric" value={vacPendDiasStr} onChange={e => setVacPendDiasStr(e.target.value)} className="h-11 tabular-nums" />
+          </div>
 
-        const gratificacionResult = calculateGratificacion(fechaInicio!, fechaCese!, remComputableBase, regimen, seguro);
-        const ctsResult = calculateCTS(fechaInicio!, fechaCese!, remComputableBase, gratificacionResult.gratificacionBase, regimen);
-        const vacacionesResult = calculateVacations(fechaInicio!, fechaCese!, remComputableBase, regimen);
+          <div className="rounded-lg border border-primary/25 bg-primary/5 p-3.5 space-y-3">
+            <div className="flex items-start gap-2">
+              <Info className="h-4 w-4 text-primary shrink-0 mt-0.5" aria-hidden />
+              <div className="text-xs text-muted-foreground">
+                <strong className="text-foreground">Remuneración pendiente del mes (pago adicional opcional):</strong> inclúyela únicamente si corresponde, sigue impaga y no fue liquidada en otra boleta.
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Switch id="liq-inc-rem" checked={incluirRemPend} onCheckedChange={setIncluirRemPend} />
+                <Label htmlFor="liq-inc-rem" className="text-sm font-medium cursor-pointer">
+                  Sumar remuneración impaga
+                </Label>
+              </div>
+              {incluirRemPend ? (
+                <Input
+                  aria-label="Monto de remuneración pendiente impaga"
+                  inputMode="decimal"
+                  value={remPendStr}
+                  onChange={e => setRemPendStr(e.target.value)}
+                  placeholder="Ej. 800.00"
+                  className="h-10 sm:w-44 tabular-nums bg-background"
+                />
+              ) : null}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
-        const liquidacionTotal = gratificacionResult.total + ctsResult.total + vacacionesResult.total;
-
-        return { 
-            cts: ctsResult,
-            gratificacion: gratificacionResult,
-            vacaciones: vacacionesResult,
-            liquidacionTotal 
-        };
-    }, [areInputsValid, debouncedSueldo, asignacionFamiliar, debouncedPromedioVariables, fechaInicio, fechaCese, regimen, seguro]);
-    
-    return (
-        <Card className="flex flex-col h-full">
-            <CardHeader>
-                <CardTitle>Liquidación de Beneficios Sociales</CardTitle>
-                <CardDescription>Calcula la liquidación por cese laboral (CTS, gratificaciones y vacaciones truncas).</CardDescription>
-            </CardHeader>
-            <CardContent className="grid grid-cols-1 lg:grid-cols-2 gap-4 lg:gap-8 flex-grow">
-                <div className="space-y-4">
-                     <div className="space-y-2">
-                        <Label htmlFor="regimen">Régimen Laboral</Label>
-                        <Select value={regimen} onValueChange={setRegimen}>
-                             <SelectTrigger id="regimen"><SelectValue /></SelectTrigger>
-                             <SelectContent>
-                                <SelectItem value="general">Régimen General</SelectItem>
-                                <SelectItem value="pequena">Pequeña Empresa</SelectItem>
-                                <SelectItem value="micro">Microempresa</SelectItem>
-                             </SelectContent>
-                        </Select>
-                    </div>
-                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                         <div className="space-y-2">
-                            <Label htmlFor="fechaInicio">Fecha de Inicio</Label>
-                            <DateInput value={fechaInicio} onChange={setFechaInicio} label="Fecha de Inicio Laboral" />
-                        </div>
-                        <div className="space-y-2">
-                            <Label htmlFor="fechaCese">Fecha de Cese</Label>
-                            <DateInput value={fechaCese} onChange={setFechaCese} label="Fecha de Cese" />
-                        </div>
-                    </div>
-                    {(fechaInicio && fechaCese && fechaCese < fechaInicio) && (
-                        <Alert variant="destructive">
-                            <AlertDescription>La fecha de cese no puede ser anterior a la fecha de inicio.</AlertDescription>
-                        </Alert>
-                    )}
-
-                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                        <div className="space-y-2">
-                            <Label htmlFor="sueldo">Sueldo Básico (S/)</Label>
-                            <Input id="sueldo" type="number" value={sueldoStr} onChange={(e) => setSueldoStr(e.target.value)} placeholder="Ej: 1800.00" />
-                        </div>
-                        <div className="space-y-2">
-                            <Label htmlFor="promedioVariables">Promedio Variables (S/)</Label>
-                            <Input id="promedioVariables" type="number" value={promedioVariablesStr} onChange={(e) => setPromedioVariablesStr(e.target.value)} placeholder="Ej: 250.00" />
-                        </div>
-                    </div>
-                    
-                    <div className="flex items-start space-x-2 py-1">
-                        <Checkbox id="asignacionFamiliar" checked={asignacionFamiliar} onCheckedChange={(checked) => setAsignacionFamiliar(!!checked)} className="mt-1" />
-                        <Label htmlFor="asignacionFamiliar" className="text-sm leading-tight">Recibe Asignación Familiar</Label>
-                    </div>
-                    <div className="space-y-2">
-                         <Label>Seguro de Salud (Bono Grati.)</Label>
-                         <RadioGroup value={seguro} onValueChange={(value) => setSeguro(value as 'essalud' | 'eps')} className="flex flex-col sm:flex-row gap-2 sm:gap-4 pt-1">
-                            <div className="flex items-center space-x-2"><RadioGroupItem value="essalud" id="essalud" /><Label htmlFor="essalud" className="text-sm">EsSalud (9%)</Label></div>
-                            <div className="flex items-center space-x-2"><RadioGroupItem value="eps" id="eps" /><Label htmlFor="eps" className="text-sm">EPS (6.75%)</Label></div>
-                        </RadioGroup>
-                    </div>
+      <Card className="lg:col-span-5 border-primary/30 lg:sticky lg:top-20">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-lg">Resumen de liquidación</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2.5" aria-live="polite">
+          {!result ? (
+            <p role="alert" className="text-sm text-destructive">
+              Verifica que la fecha de cese sea igual o posterior a la fecha de ingreso.
+            </p>
+          ) : (
+            <>
+              <div className="rounded-lg border bg-muted/30 p-2.5 flex justify-between text-xs sm:text-sm">
+                <span className="text-muted-foreground">Base computable (inc. A.F. {formatPEN(result.asignacionFamiliarEnBase)})</span>
+                <span className="font-semibold tabular-nums">{formatPEN(result.remuneracionComputableBase)}</span>
+              </div>
+              <div className="rounded-lg border bg-muted/30 p-2.5 flex justify-between text-sm">
+                <span className="text-muted-foreground">CTS trunca</span>
+                <span className="font-semibold tabular-nums">{formatPEN(result.ctsTrunca)}</span>
+              </div>
+              <div className="rounded-lg border bg-muted/30 p-2.5 flex justify-between text-sm">
+                <span className="text-muted-foreground">Gratificación trunca ({result.gratiMeses} m.)</span>
+                <span className="font-semibold tabular-nums">{formatPEN(result.gratiTrunca)}</span>
+              </div>
+              <div className="rounded-lg border bg-muted/30 p-2.5 flex justify-between text-sm">
+                <span className="text-muted-foreground">Bonificación extraordinaria</span>
+                <span className="font-semibold tabular-nums">{formatPEN(result.bonoGrati)}</span>
+              </div>
+              <div className="rounded-lg border bg-muted/30 p-2.5 flex justify-between text-sm">
+                <span className="text-muted-foreground">Vacaciones truncas ({result.vacPeriodoLabel})</span>
+                <span className="font-semibold tabular-nums">{formatPEN(result.vacacionesTruncas)}</span>
+              </div>
+              {result.vacacionesPendientes > 0 ? (
+                <div className="rounded-lg border bg-muted/30 p-2.5 flex justify-between text-sm">
+                  <span className="text-muted-foreground">Vacaciones pendientes</span>
+                  <span className="font-semibold tabular-nums">{formatPEN(result.vacacionesPendientes)}</span>
                 </div>
-                
-                <div className="bg-muted/50 p-4 sm:p-6 rounded-lg space-y-3 sm:space-y-4 flex flex-col justify-center">
-                    <h3 className="text-lg font-semibold text-center">Resultado de la Liquidación</h3>
-                    {calculation ? (
-                        <>
-                            <ResultItem label="Gratificación Trunca + Bono:" value={`S/ ${calculation.gratificacion.total.toFixed(2)}`} details={calculation.gratificacion.details} />
-                            <ResultItem label="CTS Trunca:" value={`S/ ${calculation.cts.total.toFixed(2)}`} details={calculation.cts.details} />
-                            <ResultItem label="Vacaciones Truncas:" value={`S/ ${calculation.vacaciones.total.toFixed(2)}`} details={calculation.vacaciones.details} />
-                            <hr className="border-border" />
-                            <ResultItem label="Total Liquidación" value={`S/ ${calculation.liquidacionTotal.toFixed(2)}`} isPrimary />
-                        </>
-                    ) : (
-                        <p className="text-center text-muted-foreground">Ingrese los datos para ver el cálculo.</p>
-                    )}
+              ) : null}
+              {result.remuneracionPendienteAplicada > 0 ? (
+                <div className="rounded-lg border bg-muted/30 p-2.5 flex justify-between text-sm">
+                  <span className="text-muted-foreground">Remuneración pendiente impaga</span>
+                  <span className="font-semibold tabular-nums">{formatPEN(result.remuneracionPendienteAplicada)}</span>
                 </div>
-            </CardContent>
-            <CardFooter>
-                 <p className="text-xs text-muted-foreground w-full text-center">
-                 </p>
-            </CardFooter>
-        </Card>
-    );
-}
-
-const ResultItem = ({ label, value, isPrimary = false, details }: { label: string; value: string; isPrimary?: boolean; details?: string }) => (
-    <div className="flex flex-col">
-        <div className="flex items-center justify-between">
-            <p className={`text-sm ${isPrimary ? 'font-semibold' : 'text-muted-foreground'}`}>{label}</p>
-            <p className={`font-bold ${isPrimary ? 'text-xl text-primary' : 'text-lg'}`}>{value}</p>
-        </div>
-        {details && <p className="text-xs text-muted-foreground text-right">{details}</p>}
+              ) : null}
+              <div className="rounded-lg border border-primary/40 bg-primary/5 p-4 flex justify-between items-center mt-2">
+                <span className="text-sm font-bold text-primary">Total bruto referencial</span>
+                <span className="text-2xl font-bold tabular-nums text-primary">{formatPEN(result.totalBruto)}</span>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                RMV aplicada al cese: {formatPEN(result.rmvUsada.amount)} ({result.rmvUsada.norma}). Antes de descuentos AFP/ONP/Renta 5ta.
+              </p>
+            </>
+          )}
+        </CardContent>
+      </Card>
     </div>
-);
-
-  
+  );
+}

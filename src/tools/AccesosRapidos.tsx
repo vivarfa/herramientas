@@ -1,104 +1,192 @@
 "use client";
 
-import React from 'react';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import React, { useState } from 'react';
+import { ExternalLink, Plus, Pencil, Trash2, RotateCcw, AlertTriangle, Link as LinkIcon } from 'lucide-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
-import { ArrowUpRight } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { useLocalStorage } from '@/hooks/use-local-storage';
+import { STABLE_PUBLIC_QUICK_LINKS } from '@/lib/peruTaxData';
+import { validateSafeHttpsUrl } from '@/lib/security';
 
-const links = [
-    {
-        title: "Consulta de Validez de Comprobantes",
-        description: "Comprueba si una factura o boleta electrónica es válida.",
-        url: "https://www.sunat.gob.pe/ol-ti-itconsvalicpe/ConsValiCpe.htm",
-        category: "SUNAT"
-    },
-    {
-        title: "AFPnet",
-        description: "Plataforma para la declaración y pago de aportes a las AFP.",
-        url: "https://www.afpnet.com.pe/",
-        category: "Laboral"
-    },
-    {
-        title: "PLAME (PDT)",
-        description: "Descarga el Programa de Declaración Telemática para la planilla electrónica.",
-        url: "https://www.sunat.gob.pe/descarga-plame/index.html",
-        category: "SUNAT"
-    },
-    {
-        title: "Consulta de Trabajadores en T-Registro",
-        description: "Verifica si un trabajador está registrado en la planilla electrónica.",
-        url: "https://www.sunat.gob.pe/ol-ti-itconsvalitreg/ConsValiTReg.htm",
-        category: "Laboral"
-    },
-    {
-        title: "Tipo de Cambio SBS",
-        description: "Consulta el tipo de cambio oficial de la Superintendencia de Banca y Seguros.",
-        url: "https://www.sbs.gob.pe/app/pp/sistip_portal/paginas/publicacion/tipocambiopromedio.aspx",
-        category: "Financiero"
-    },
-    {
-        title: "Normas Legales - El Peruano",
-        description: "Accede al diario oficial para consultar las últimas normativas publicadas.",
-        url: "https://busquedas.elperuano.pe/normaslegales/",
-        category: "Legal"
-    },
-    {
-        title: "INDECOPI - Búsqueda de Marcas",
-        description: "Busca si una marca ya se encuentra registrada en el Perú.",
-        url: "https://www.indecopi.gob.pe/es/busca-tu-marca",
-        category: "Legal"
-    }
-];
-
-const categories = [...new Set(links.map(link => link.category))];
+interface QuickLinkItem {
+  id: string;
+  title: string;
+  url: string;
+  category: string;
+  description: string;
+}
 
 export function AccesosRapidos() {
-    return (
-        <Card className="flex flex-col h-full">
-            <CardHeader>
-                <CardTitle>Accesos Rápidos</CardTitle>
-                <CardDescription>Una colección de enlaces útiles para profesionales y estudiantes de contabilidad en Perú.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6 flex-grow">
-                {categories.map(category => (
-                    <div key={category}>
-                        <h3 className="text-xl font-semibold mb-4 text-primary">{category}</h3>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
-                            {links.filter(link => link.category === category).map(link => (
-                                <LinkCard key={link.title} {...link} />
-                            ))}
-                        </div>
-                    </div>
-                ))}
-            </CardContent>
-            <CardFooter>
-                 <p className="text-xs text-muted-foreground w-full text-center">
-                </p>
-            </CardFooter>
-        </Card>
-    );
-}
+  const [links, setLinks] = useLocalStorage<QuickLinkItem[]>('biluz-quick-links-v2', STABLE_PUBLIC_QUICK_LINKS);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [showForm, setShowForm] = useState(false);
 
-interface LinkCardProps {
-    title: string;
-    description: string;
-    url: string;
-}
+  const [title, setTitle] = useState('');
+  const [url, setUrl] = useState('');
+  const [category, setCategory] = useState('Personal');
+  const [description, setDescription] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-const LinkCard = ({ title, description, url }: LinkCardProps) => (
-    <Card className="flex flex-col h-full">
-        <CardHeader className="pb-3">
-            <CardTitle className="text-base sm:text-lg leading-tight">{title}</CardTitle>
-        </CardHeader>
-        <CardContent className="flex-grow pb-3">
-            <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">{description}</p>
-        </CardContent>
-        <CardContent className="pt-0">
-             <Button asChild className="w-full text-xs sm:text-sm h-8 sm:h-9">
-                <a href={url} target="_blank" rel="noopener noreferrer">
-                    Ir al sitio <ArrowUpRight className="ml-1 sm:ml-2 h-3 w-3 sm:h-4 sm:w-4" />
-                </a>
+  const openCreate = () => {
+    setEditingId(null);
+    setTitle('');
+    setUrl('https://');
+    setCategory('Personal');
+    setDescription('');
+    setErrorMsg(null);
+    setShowForm(true);
+  };
+
+  const openEdit = (item: QuickLinkItem) => {
+    setEditingId(item.id);
+    setTitle(item.title);
+    setUrl(item.url);
+    setCategory(item.category);
+    setDescription(item.description);
+    setErrorMsg(null);
+    setShowForm(true);
+  };
+
+  const handleSave = () => {
+    if (!title.trim()) {
+      setErrorMsg('Ingresa un título para el acceso rápido.');
+      return;
+    }
+    const check = validateSafeHttpsUrl(url);
+    if (!check.ok) {
+      setErrorMsg(check.error);
+      return;
+    }
+    setErrorMsg(null);
+    const entry: QuickLinkItem = {
+      id: editingId ?? `lnk-${Date.now()}`,
+      title: title.trim(),
+      url: check.url,
+      category: category.trim() || 'Personal',
+      description: description.trim(),
+    };
+    setLinks(prev => (editingId ? prev.map(x => (x.id === editingId ? entry : x)) : [...prev, entry]));
+    setShowForm(false);
+    setEditingId(null);
+  };
+
+  const handleDelete = (id: string) => {
+    setLinks(prev => prev.filter(x => x.id !== id));
+  };
+
+  const handleRestoreDefaults = () => {
+    setLinks(STABLE_PUBLIC_QUICK_LINKS);
+    setShowForm(false);
+    setErrorMsg(null);
+  };
+
+  return (
+    <div className="space-y-5">
+      <Card>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <LinkIcon className="h-5 w-5 text-primary" aria-hidden />
+              Enlaces HTTPS públicos estables
+            </CardTitle>
+            <CardDescription>
+              Crea, edita, elimina o restaura accesos. Se bloquean parámetros de sesión/OAuth (state, token, code).
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" className="h-10 gap-1.5" onClick={openCreate}>
+              <Plus className="h-4 w-4" aria-hidden /> Nuevo acceso
             </Button>
-        </CardContent>
-    </Card>
-);
+            <Button type="button" variant="outline" size="sm" className="h-10 gap-1.5" onClick={handleRestoreDefaults}>
+              <RotateCcw className="h-4 w-4" aria-hidden /> Restaurar predeterminados
+            </Button>
+          </div>
+        </CardHeader>
+
+        {showForm ? (
+          <CardContent className="border-t pt-4 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label htmlFor="ql-title">Título</Label>
+                <Input id="ql-title" value={title} onChange={e => setTitle(e.target.value)} placeholder="Ej. Portal SUNAT" className="h-10" />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="ql-cat">Categoría</Label>
+                <Input id="ql-cat" value={category} onChange={e => setCategory(e.target.value)} placeholder="SUNAT" className="h-10" />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="ql-url">URL pública HTTPS estable</Label>
+              <Input id="ql-url" type="url" value={url} onChange={e => setUrl(e.target.value)} placeholder="https://www.sunat.gob.pe/" className="h-10" />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="ql-desc">Descripción breve (opcional)</Label>
+              <Input id="ql-desc" value={description} onChange={e => setDescription(e.target.value)} className="h-10" />
+            </div>
+            {errorMsg ? (
+              <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs flex gap-2">
+                <AlertTriangle className="h-4 w-4 text-destructive shrink-0" aria-hidden />
+                <span>{errorMsg}</span>
+              </div>
+            ) : null}
+            <div className="flex gap-2">
+              <Button type="button" className="h-10" onClick={handleSave}>
+                {editingId ? 'Guardar cambios' : 'Añadir acceso'}
+              </Button>
+              <Button type="button" variant="outline" className="h-10" onClick={() => setShowForm(false)}>
+                Cancelar
+              </Button>
+            </div>
+          </CardContent>
+        ) : null}
+      </Card>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        {links.map(item => (
+          <article key={item.id} className="rounded-xl border bg-card p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-start justify-between gap-2">
+                <Badge variant="secondary" className="text-[11px]">{item.category}</Badge>
+                <div className="flex gap-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    aria-label={`Editar ${item.title}`}
+                    onClick={() => openEdit(item)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-destructive"
+                    aria-label={`Eliminar ${item.title}`}
+                    onClick={() => handleDelete(item.id)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                  </Button>
+                </div>
+              </div>
+              <h3 className="text-sm font-bold text-foreground">{item.title}</h3>
+              {item.description ? <p className="text-xs text-muted-foreground">{item.description}</p> : null}
+            </div>
+            <a
+              href={item.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[38px] items-center gap-1.5 text-xs font-bold text-primary hover:underline break-all"
+            >
+              Abrir portal <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            </a>
+          </article>
+        ))}
+      </div>
+    </div>
+  );
+}

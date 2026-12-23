@@ -1,178 +1,152 @@
-
 "use client";
 
-import React, { useState, useMemo } from 'react';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import React, { useMemo, useState } from 'react';
+import { Wallet, AlertTriangle, CheckCircle2, Info, ExternalLink } from 'lucide-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { useDebounce } from '@/hooks/use-debounce';
-import { Button } from '@/components/ui/button';
-import { ClipboardPaste } from 'lucide-react';
-import { copyToClipboard } from '@/lib/utils';
-import { useToast } from '@/hooks/use-toast';
-import { Switch } from '@/components/ui/switch';
+import { DETRACCION_CATALOGO } from '@/lib/peruTaxData';
+import { calculateDetraccion } from '@/lib/calculators';
+import { formatPEN, parseLocalizedNumber } from '@/lib/format';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 
-const detraccionesData = [
-    { value: 1.5, label: "1.5% (Bienes/Oro exonerados IGV)" },
-    { value: 4, label: "4% (Recursos hidrobiológicos, Carnes, Construcción, etc.)" },
-    { value: 10, label: "10% (Bienes/Servicios, Oro, Alquiler, etc.)" },
-    { value: 12, label: "12% (Intermediación laboral, Mantenimiento, Servicios, etc.)" },
-    { value: 15, label: "15% (Residuos, subproductos, Plomo)" }
-];
-
 export function DetraccionesCalculator() {
-    const [montoStr, setMontoStr] = useLocalStorage("detraccion-monto", "");
-    const [selectedRate, setSelectedRate] = useLocalStorage("detraccion-rate", "1.5");
-    const [customRateStr, setCustomRateStr] = useLocalStorage("detraccion-custom-rate", "");
-    const [redondear, setRedondear] = useLocalStorage("detraccion-round", true);
-    const { toast } = useToast();
+  const [code, setCode] = useLocalStorage('detraccion-code-v2', '022');
+  const [amountStr, setAmountStr] = useLocalStorage('detraccion-amount-v2', '1000');
+  const [customPctStr, setCustomPctStr] = useState('');
 
-    const debouncedMonto = useDebounce(montoStr, 300);
-    const debouncedCustomRate = useDebounce(customRateStr, 300);
+  const amount = parseLocalizedNumber(amountStr);
+  const customPct = customPctStr.trim() ? parseLocalizedNumber(customPctStr) : undefined;
 
-    const calculation = useMemo(() => {
-        const monto = parseFloat(debouncedMonto) || 0;
-        const rateValue = selectedRate === 'custom' ? parseFloat(debouncedCustomRate) : parseFloat(selectedRate);
-        
-        if (isNaN(monto) || isNaN(rateValue) || monto <= 0 || rateValue <= 0) {
-            return { montoDetraccion: 0, netoAPagar: monto, needsDetraccion: false, showWarning: false };
-        }
-        
-        const needsDetraccion = monto > 700;
-        let montoDetraccion = needsDetraccion ? monto * (rateValue / 100) : 0;
-        
-        if (redondear && needsDetraccion) {
-            montoDetraccion = Math.round(montoDetraccion);
-        }
+  const result = useMemo(
+    () =>
+      calculateDetraccion({
+        code,
+        amount: Number.isFinite(amount) && amount >= 0 ? amount : 0,
+        customPct: customPct !== undefined && Number.isFinite(customPct) ? customPct : undefined,
+      }),
+    [code, amount, customPct]
+  );
 
-        const netoAPagar = monto - montoDetraccion;
-
-        return {
-            montoDetraccion,
-            netoAPagar,
-            needsDetraccion,
-            showWarning: monto > 0 && !needsDetraccion
-        };
-    }, [debouncedMonto, selectedRate, debouncedCustomRate, redondear]);
-
-    const handleCopy = (text: string, fieldName: string) => {
-        copyToClipboard(text, () => {
-            toast({
-                title: "Copiado",
-                description: `${fieldName} copiado al portapapeles.`
-            })
-        })
-    }
-
-    return (
-        <Card className="flex flex-col h-full">
-            <CardHeader>
-                <CardTitle>Calculadora de Detracciones</CardTitle>
-                <CardDescription>Calcula el monto de la detracción para bienes y servicios sujetos al sistema.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6 flex-grow">
-                <div className="space-y-4">
-                    <div className="space-y-2">
-                        <Label htmlFor="monto-operacion">Monto de la Operación (S/)</Label>
-                        <Input
-                            id="monto-operacion"
-                            type="number"
-                            value={montoStr}
-                            onChange={e => setMontoStr(e.target.value)}
-                            placeholder="Ej: 1000.00"
-                        />
-                    </div>
-                    <div className="space-y-2">
-                        <Label htmlFor="tipo-servicio">Porcentaje Detracción (%)</Label>
-                        <div className="flex gap-2">
-                            <Select value={selectedRate} onValueChange={setSelectedRate}>
-                                <SelectTrigger id="tipo-servicio">
-                                    <SelectValue placeholder="Seleccione o ingrese manual" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {detraccionesData.map(item => (
-                                        <SelectItem key={item.value} value={String(item.value)}>
-                                            {item.label}
-                                        </SelectItem>
-                                    ))}
-                                    <SelectItem value="custom">Otro %</SelectItem>
-                                </SelectContent>
-                            </Select>
-                             {selectedRate === 'custom' && (
-                                <Input
-                                    type="number"
-                                    placeholder="Otro %"
-                                    value={customRateStr}
-                                    onChange={e => setCustomRateStr(e.target.value)}
-                                    className="w-28"
-                                />
-                            )}
-                        </div>
-                    </div>
-                     <div className="flex items-start space-x-2 py-1">
-                        <Switch id="redondear" checked={redondear} onCheckedChange={setRedondear} className="mt-1" />
-                        <Label htmlFor="redondear" className="text-sm leading-tight">Redondear resultado al entero más cercano</Label>
-                    </div>
-                </div>
-
-                {calculation.showWarning && (
-                    <Alert>
-                        <AlertTitle>Operación no sujeta a Detracción</AlertTitle>
-                        <AlertDescription>
-                            El monto de la operación no supera los S/ 700.00, por lo tanto no está sujeta al sistema de detracciones.
-                        </AlertDescription>
-                    </Alert>
-                )}
-                 
-                 <div className="bg-muted/50 p-3 sm:p-4 rounded-lg space-y-2 sm:space-y-3">
-                    <ResultRow 
-                        label="Monto Detracción:"
-                        value={calculation.montoDetraccion}
-                        decimals={redondear ? "0" : "2"}
-                        onCopy={handleCopy}
-                    />
-                    <ResultRow
-                        label="Neto a Pagar:"
-                        value={calculation.netoAPagar}
-                        decimals="2"
-                        onCopy={handleCopy}
-                    />
-                 </div>
-                 <p className="text-xs text-muted-foreground pt-4">
-                    Información referencial. Consulta la normativa vigente de SUNAT. El monto mínimo para la detracción es de S/ 700.00.
-                </p>
-
-            </CardContent>
-             <CardFooter className='flex-col items-start gap-2'>
-                <p className="text-xs text-muted-foreground w-full text-center">
-                </p>
-            </CardFooter>
-        </Card>
-    );
-}
-
-interface ResultRowProps {
-  label: string;
-  value: number;
-  decimals: string;
-  onCopy: (textToCopy: string, label: string) => void;
-}
-
-const ResultRow = ({ label, value, decimals, onCopy }: ResultRowProps) => {
-  const formattedValue = value.toFixed(parseInt(decimals, 10));
   return (
-    <div className="flex items-center justify-between">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <div className="flex items-center gap-2">
-        <span className="font-mono font-semibold text-lg text-foreground">{formattedValue}</span>
-        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => onCopy(formattedValue, label)}>
-          <ClipboardPaste className="h-4 w-4" />
-        </Button>
-      </div>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <Card className="lg:col-span-7">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Wallet className="h-5 w-5 text-primary" aria-hidden />
+            Datos de la operación SPOT
+          </CardTitle>
+          <CardDescription>
+            Simula cualquier monto sin bloqueos universales por S/ 700. El aviso se ajusta al umbral específico del código elegido.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="spot-code">Código de bien o servicio (Catálogo SUNAT 001–099)</Label>
+            <Select
+              value={code}
+              onValueChange={v => {
+                setCode(v);
+                setCustomPctStr('');
+              }}
+            >
+              <SelectTrigger id="spot-code" className="h-11">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-h-80">
+                {DETRACCION_CATALOGO.map(item => (
+                  <SelectItem key={item.code} value={item.code}>
+                    {item.code} — {item.label} ({item.pct}%)
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="spot-amount">Importe total de la operación (S/)</Label>
+              <Input
+                id="spot-amount"
+                inputMode="decimal"
+                value={amountStr}
+                onChange={e => setAmountStr(e.target.value)}
+                placeholder="Ej. 1000.00"
+                className="h-11 tabular-nums text-base"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="spot-pct">Tasa (%) — opcional para simular otra</Label>
+              <Input
+                id="spot-pct"
+                inputMode="decimal"
+                value={customPctStr}
+                onChange={e => setCustomPctStr(e.target.value)}
+                placeholder={`Por defecto: ${result.item.pct}%`}
+                className="h-11 tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div
+            role="status"
+            className={`rounded-lg border p-3.5 text-xs sm:text-sm flex gap-2 ${
+              result.thresholdStatus === 'debajo'
+                ? 'border-amber-500/50 bg-amber-500/10'
+                : result.thresholdStatus === 'igual'
+                ? 'border-amber-600/50 bg-amber-500/15'
+                : result.thresholdStatus === 'encima'
+                ? 'border-biluz-teal/50 bg-biluz-teal/10'
+                : 'border-primary/30 bg-primary/5'
+            }`}
+          >
+            {result.thresholdStatus === 'debajo' || result.thresholdStatus === 'igual' ? (
+              <AlertTriangle className="h-5 w-5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" aria-hidden />
+            ) : result.thresholdStatus === 'encima' ? (
+              <CheckCircle2 className="h-5 w-5 text-accent-accessible shrink-0 mt-0.5" aria-hidden />
+            ) : (
+              <Info className="h-5 w-5 text-primary shrink-0 mt-0.5" aria-hidden />
+            )}
+            <div className="space-y-1">
+              <p className="font-semibold text-foreground">
+                Código {result.item.code} ({result.item.effectiveNote}) — Umbral:{' '}
+                {result.item.thresholdPen > 0 ? `> S/ ${result.item.thresholdPen.toFixed(2)}` : 'Sin piso S/ 700'}
+              </p>
+              <p className="text-muted-foreground">{result.thresholdMessage}</p>
+              <a
+                href={result.item.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+              >
+                Ver tabla oficial SUNAT <ExternalLink className="h-3 w-3" aria-hidden />
+              </a>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="lg:col-span-5 border-primary/30 lg:sticky lg:top-20">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-lg">Resultado de la detracción</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3" aria-live="polite">
+          <div className="rounded-lg border bg-muted/30 p-3 flex justify-between items-center">
+            <span className="text-sm text-muted-foreground">Detracción exacta ({result.pct}%)</span>
+            <span className="font-bold tabular-nums text-foreground">{formatPEN(result.detraccionExacta)}</span>
+          </div>
+          <div className="rounded-lg border border-primary/40 bg-primary/5 p-3.5 flex justify-between items-center">
+            <span className="text-sm font-semibold text-primary">Depósito BN (redondeo sol entero)</span>
+            <span className="text-2xl font-bold tabular-nums text-primary">{formatPEN(result.detraccionRedondeada, 0)}</span>
+          </div>
+          <div className="rounded-lg border bg-muted/30 p-3 flex justify-between items-center">
+            <span className="text-sm text-muted-foreground">Neto a pagar al proveedor</span>
+            <span className="text-xl font-bold tabular-nums text-foreground">{formatPEN(result.netoAPagar)}</span>
+          </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }
