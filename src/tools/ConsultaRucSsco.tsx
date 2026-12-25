@@ -10,6 +10,10 @@ import {
   Square,
   Trash2,
   CheckCircle2,
+  MapPin,
+  Copy,
+  Check,
+  Building2,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -22,14 +26,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { QuotaBanner } from '@/components/QuotaBanner';
 import {
   fetchQuotaStatus,
+  queryRucSingle,
   queryRucBatch,
   type QuotaBag,
   type RucRecord,
   RUC_CACHE_STORAGE,
 } from '@/lib/biluzApi';
-import { resolveDepartamentoFromUbigeo } from '@/lib/peruTaxData';
+import { resolveUbicacionFromUbigeo } from '@/lib/peruTaxData';
 import { sanitizeExcelCell, sanitizeSheetName, validateFile, FILE_LIMITS } from '@/lib/security';
 import { formatPEN } from '@/lib/format';
+import { copyToClipboard } from '@/lib/utils';
 import { analyzeSireText, type SireModule } from '@/lib/sireEngine';
 
 interface SscoMatch {
@@ -62,6 +68,45 @@ function extractRucsFromText(text: string): string[] {
   return Array.from(new Set(matches));
 }
 
+function getTipoContribuyenteLabel(ruc: string, apiTipo?: string): string {
+  if (apiTipo) return apiTipo;
+  if (ruc.startsWith('10')) return 'Persona Natural';
+  if (ruc.startsWith('20')) return 'Persona Jurídica';
+  if (ruc.startsWith('15') || ruc.startsWith('16') || ruc.startsWith('17')) return 'Sucesión / Otros';
+  return 'Contribuyente';
+}
+
+function mergeSscoStatus(
+  rec: RucRecord,
+  sscoMatch: SscoMatch | undefined,
+  sscoPadronOk: boolean
+): { status: 'ssco' | 'sin_coincidencias' | 'sin_verificar'; ssco?: SscoMatch } {
+  if (sscoMatch) {
+    return { status: 'ssco', ssco: sscoMatch };
+  }
+  if (rec.apiSsco?.esSSCO) {
+    const det = rec.apiSsco.detalles;
+    return {
+      status: 'ssco',
+      ssco: {
+        ruc: rec.ruc,
+        razonSocial: det?.razonSocial ?? rec.razonSocial ?? '',
+        resolucion: det?.resolucion ?? 'No especificado',
+        fechaEmision: det?.fechaEmision ?? '',
+        fechaFirme: det?.fechaFirme ?? '',
+        fechaPublicacion: det?.fechaPublicacion ?? '',
+      },
+    };
+  }
+  if (sscoPadronOk) {
+    return { status: 'sin_coincidencias' };
+  }
+  if (rec.apiSsco && !rec.apiSsco.esSSCO) {
+    return { status: 'sin_coincidencias' };
+  }
+  return { status: 'sin_verificar' };
+}
+
 export function ConsultaRucSsco() {
   const [quota, setQuota] = useState<QuotaBag | null>(null);
   const [quotaError, setQuotaError] = useState<string | null>(null);
@@ -72,13 +117,15 @@ export function ConsultaRucSsco() {
   const [sireSummary, setSireSummary] = useState<Map<string, { count: number; total: number; role: string }>>(new Map());
   const [sireFileInfo, setSireFileInfo] = useState<string | null>(null);
 
+  const [individualResult, setIndividualResult] = useState<EnrichedRow | null>(null);
   const [results, setResults] = useState<EnrichedRow[]>([]);
   const [sscoMeta, setSscoMeta] = useState<SscoMeta>({ verified: false });
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [filterAlert, setFilterAlert] = useState<'todos' | 'ssco' | 'no_habido'>('todos');
+  const [filterAlert, setFilterAlert] = useState<'todos' | 'ssco' | 'observados' | 'ok'>('todos');
   const [persistOptIn, setPersistOptIn] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -98,7 +145,6 @@ export function ConsultaRucSsco() {
 
   useEffect(() => {
     void refreshQuota();
-    // Cargar metadatos SSCO sin descargar padrón completo al navegador
     fetch('/api/ssco-padron')
       .then(r => r.json())
       .then((d: SscoMeta) => setSscoMeta(d))
@@ -111,13 +157,21 @@ export function ConsultaRucSsco() {
       const payload = {
         savedAt: new Date().toISOString(),
         expiresInHours: 24,
+        individualResult,
         results,
       };
       window.localStorage.setItem(RUC_CACHE_STORAGE, JSON.stringify(payload));
     } catch {
       // ignorar
     }
-  }, [persistOptIn, results]);
+  }, [persistOptIn, individualResult, results]);
+
+  const handleCopy = (text: string, key: string) => {
+    void copyToClipboard(text, () => {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(prev => (prev === key ? null : prev)), 1500);
+    });
+  };
 
   const handleLoadOptionalCache = () => {
     try {
@@ -126,16 +180,16 @@ export function ConsultaRucSsco() {
         setStatusMsg('No hay caché opcional guardado en este navegador.');
         return;
       }
-      const parsed = JSON.parse(raw) as { savedAt?: string; results?: EnrichedRow[] };
-      if (!Array.isArray(parsed.results)) return;
+      const parsed = JSON.parse(raw) as { savedAt?: string; individualResult?: EnrichedRow | null; results?: EnrichedRow[] };
       const ageMs = parsed.savedAt ? Date.now() - new Date(parsed.savedAt).getTime() : 0;
       if (ageMs > 24 * 60 * 60 * 1000) {
         window.localStorage.removeItem(RUC_CACHE_STORAGE);
         setStatusMsg('El caché anterior expiró (más de 24 h) y fue eliminado.');
         return;
       }
-      setResults(parsed.results);
-      setStatusMsg(`Se restauraron ${parsed.results.length} resultado(s) de caché local.`);
+      if (parsed.individualResult) setIndividualResult(parsed.individualResult);
+      if (Array.isArray(parsed.results)) setResults(parsed.results);
+      setStatusMsg(`Se restauraron ${(parsed.results ?? []).length} resultado(s) de caché local.`);
     } catch {
       setErrorMsg('No se pudo leer el caché local.');
     }
@@ -148,11 +202,135 @@ export function ConsultaRucSsco() {
       // ignorar
     }
     setPersistOptIn(false);
+    setIndividualResult(null);
     setResults([]);
     setStatusMsg('Resultados en memoria y caché opcional eliminados.');
   };
 
-  const executeConsulta = async (
+  const checkSscoPadron = async (rucs: string[], signal: AbortSignal): Promise<{ ok: boolean; map: Map<string, SscoMatch> }> => {
+    const map = new Map<string, SscoMatch>();
+    try {
+      const sscoRes = await fetch('/api/ssco-padron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rucs }),
+        signal,
+      });
+      const sscoJson = await sscoRes.json().catch(() => null);
+      if (sscoRes.ok && sscoJson?.verified) {
+        setSscoMeta({
+          verified: true,
+          totalRegistros: sscoJson.totalRegistros,
+          lastModified: sscoJson.lastModified,
+          fechaPublicacionMax: sscoJson.fechaPublicacionMax,
+        });
+        for (const m of (sscoJson.matches ?? []) as SscoMatch[]) {
+          map.set(m.ruc, m);
+        }
+        return { ok: true, map };
+      }
+      setSscoMeta({
+        verified: false,
+        error: sscoJson?.error ?? 'No se pudo verificar el padrón oficial SSCO.',
+      });
+      return { ok: false, map };
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') throw err;
+      setSscoMeta({ verified: false, error: 'Error de red al verificar padrón SSCO.' });
+      return { ok: false, map };
+    }
+  };
+
+  const enrichRecord = (
+    rec: RucRecord,
+    sscoMap: Map<string, SscoMatch>,
+    sscoOk: boolean,
+    sire?: { count: number; total: number; role: string }
+  ): EnrichedRow => {
+    const sscoInfo = mergeSscoStatus(rec, sscoMap.get(rec.ruc), sscoOk);
+    const ubi = resolveUbicacionFromUbigeo(rec.ubigeo, {
+      departamento: rec.departamento,
+      provincia: rec.provincia,
+      distrito: rec.distrito,
+    });
+    return {
+      ...rec,
+      razonSocial: rec.razonSocial || sscoInfo.ssco?.razonSocial || undefined,
+      direccion: rec.direccion || undefined,
+      ubigeo: ubi.ubigeo || rec.ubigeo,
+      departamento: ubi.departamento || rec.departamento,
+      provincia: ubi.provincia || rec.provincia,
+      distrito: ubi.distrito || rec.distrito,
+      ubicacionLabel: ubi.label || rec.ubicacionLabel,
+      sscoStatus: sscoInfo.status,
+      ssco: sscoInfo.ssco,
+      docCount: sire?.count,
+      totalAmount: sire?.total,
+      roleLabel: sire?.role,
+    };
+  };
+
+  const executeIndividual = async (rawRuc: string) => {
+    const ruc = rawRuc.replace(/\D/g, '');
+    if (ruc.length !== 11) {
+      setErrorMsg('Ingresa un RUC válido de exactamente 11 dígitos.');
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setLoading(true);
+    setErrorMsg(null);
+    setStatusMsg(`Consultando ficha SUNAT y padrón SSCO para ${ruc}...`);
+
+    let sscoResult = { ok: false, map: new Map<string, SscoMatch>() };
+    try {
+      sscoResult = await checkSscoPadron([ruc], controller.signal);
+    } catch {
+      setLoading(false);
+      setStatusMsg('Consulta cancelada.');
+      return;
+    }
+
+    const apiRes = await queryRucSingle(ruc, { signal: controller.signal });
+    setLoading(false);
+
+    if (!apiRes.ok) {
+      if (apiRes.cuotaIp) setQuota(apiRes.cuotaIp);
+      setErrorMsg(apiRes.error);
+      const fallback: RucRecord = {
+        ruc,
+        encontrado: false,
+        status: apiRes.quotaExhausted ? 'cuota_agotada' : 'sin_respuesta',
+        error: apiRes.error,
+      };
+      const row = enrichRecord(fallback, sscoResult.map, sscoResult.ok);
+      setIndividualResult(row);
+      setResults([row]);
+      setStatusMsg(
+        sscoResult.ok
+          ? 'Padrón SSCO verificado, pero la ficha SUNAT no devolvió datos.'
+          : 'No se pudo completar la consulta RUC ni verificar el padrón SSCO.'
+      );
+      void refreshQuota();
+      return;
+    }
+
+    if (apiRes.cuotaIp) setQuota(apiRes.cuotaIp);
+    const enriched = enrichRecord(apiRes.record, sscoResult.map, sscoResult.ok);
+    setIndividualResult(enriched);
+    setResults([enriched]);
+    setStatusMsg(
+      enriched.status === 'ok'
+        ? `Ficha obtenida para ${enriched.ruc}${enriched.sscoStatus === 'ssco' ? ' · ¡ALERTA SSCO!' : ''}.`
+        : (enriched.error ?? 'Consulta finalizada sin ficha completa.')
+    );
+    void refreshQuota();
+  };
+
+  const executeBatch = async (
     targetRucs: string[],
     sireMeta?: Map<string, { count: number; total: number; role: string }>
   ) => {
@@ -170,91 +348,49 @@ export function ConsultaRucSsco() {
     setErrorMsg(null);
     setStatusMsg(`Verificando ${clean.length} RUC(s) contra padrón SSCO y servicio RUC...`);
 
-    // 1. Verificación SSCO (gratuita vía ruta servidor BILUZ, sin consumir cuota API RUC)
-    let sscoMap = new Map<string, SscoMatch>();
-    let sscoOk = false;
+    let sscoResult = { ok: false, map: new Map<string, SscoMatch>() };
     try {
-      const sscoRes = await fetch('/api/ssco-padron', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rucs: clean }),
-        signal: controller.signal,
-      });
-      const sscoJson = await sscoRes.json().catch(() => null);
-      if (sscoRes.ok && sscoJson?.verified) {
-        sscoOk = true;
-        setSscoMeta({
-          verified: true,
-          totalRegistros: sscoJson.totalRegistros,
-          lastModified: sscoJson.lastModified,
-          fechaPublicacionMax: sscoJson.fechaPublicacionMax,
-        });
-        for (const m of (sscoJson.matches ?? []) as SscoMatch[]) {
-          sscoMap.set(m.ruc, m);
-        }
-      } else {
-        setSscoMeta({
-          verified: false,
-          error: sscoJson?.error ?? 'No se pudo verificar el padrón oficial SSCO.',
-        });
-      }
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') {
-        setLoading(false);
-        setStatusMsg('Consulta cancelada.');
-        return;
-      }
-      setSscoMeta({ verified: false, error: 'Error de red al verificar padrón SSCO.' });
+      sscoResult = await checkSscoPadron(clean, controller.signal);
+    } catch {
+      setLoading(false);
+      setStatusMsg('Consulta cancelada.');
+      return;
     }
 
-    // 2. Consulta RUC en lotes (consume cuota mensual del servicio externo)
     const apiRes = await queryRucBatch(clean, { signal: controller.signal });
     setLoading(false);
 
     if (!apiRes.ok) {
+      if (apiRes.cuotaIp) setQuota(apiRes.cuotaIp);
       setErrorMsg(apiRes.error);
-      // Aun si falla la API de ficha RUC, mostramos honestamente el resultado SSCO si estuvo verificado
-      const partialRows: EnrichedRow[] = clean.map(ruc => {
-        const match = sscoMap.get(ruc);
-        const sire = sireMeta?.get(ruc);
-        return {
-          ruc,
-          status: apiRes.quotaExhausted ? 'cuota_agotada' : 'sin_respuesta',
-          error: apiRes.error,
-          sscoStatus: sscoOk ? (match ? 'ssco' : 'sin_coincidencias') : 'sin_verificar',
-          ssco: match,
-          docCount: sire?.count,
-          totalAmount: sire?.total,
-          roleLabel: sire?.role,
-        };
-      });
+      const partialRows: EnrichedRow[] = clean.map(ruc =>
+        enrichRecord(
+          {
+            ruc,
+            encontrado: false,
+            status: apiRes.quotaExhausted ? 'cuota_agotada' : 'sin_respuesta',
+            error: apiRes.error,
+          },
+          sscoResult.map,
+          sscoResult.ok,
+          sireMeta?.get(ruc)
+        )
+      );
       setResults(partialRows);
       setStatusMsg(
-        sscoOk
-          ? `Padrón SSCO verificado (${sscoMap.size} alerta/s), pero la ficha RUC no devolvió datos.`
+        sscoResult.ok
+          ? `Padrón SSCO verificado (${sscoResult.map.size} alerta/s), pero la ficha RUC no devolvió datos.`
           : 'No se pudo completar la ficha RUC ni verificar el padrón SSCO.'
       );
       void refreshQuota();
       return;
     }
 
-    const enriched: EnrichedRow[] = apiRes.records.map(rec => {
-      const match = sscoMap.get(rec.ruc);
-      const sire = sireMeta?.get(rec.ruc);
-      const dept = rec.departamento || resolveDepartamentoFromUbigeo(rec.ubigeo);
-      return {
-        ...rec,
-        departamento: dept || rec.departamento,
-        sscoStatus: sscoOk ? (match ? 'ssco' : 'sin_coincidencias') : 'sin_verificar',
-        ssco: match,
-        docCount: sire?.count,
-        totalAmount: sire?.total,
-        roleLabel: sire?.role,
-      };
-    });
-
+    if (apiRes.cuotaIp) setQuota(apiRes.cuotaIp);
+    const enriched = apiRes.records.map(rec => enrichRecord(rec, sscoResult.map, sscoResult.ok, sireMeta?.get(rec.ruc)));
     setResults(enriched);
-    setStatusMsg(`Consulta finalizada: ${enriched.length} RUC(s) revisados. Alertas SSCO: ${sscoMap.size}.`);
+    const alertCount = enriched.filter(r => r.sscoStatus === 'ssco').length;
+    setStatusMsg(`Consulta finalizada: ${enriched.length} RUC(s) revisados. Alertas SSCO: ${alertCount}.`);
     void refreshQuota();
   };
 
@@ -320,7 +456,7 @@ export function ConsultaRucSsco() {
     const XLSX = await import('xlsx');
     const wb = XLSX.utils.book_new();
     const detail: Array<Array<string | number>> = [
-      ['RUC', 'Razón Social', 'Estado', 'Condición', 'Ubigeo', 'Departamento', 'Dirección', 'Alerta SSCO', 'Resolución SSCO', 'Fecha Pub. SSCO', 'Rol SIRE', 'Comprobantes', 'Importe Total', 'Observación'],
+      ['RUC', 'Tipo Contribuyente', 'Razón Social', 'Estado', 'Condición', 'Ubigeo', 'Departamento', 'Provincia', 'Distrito', 'Dirección Fiscal Completa', 'Alerta SSCO', 'Resolución SSCO', 'Fecha Pub. SSCO', 'Rol SIRE', 'Comprobantes', 'Importe Total', 'Observación'],
     ];
     for (const r of results) {
       const sscoLabel =
@@ -331,11 +467,14 @@ export function ConsultaRucSsco() {
           : 'Sin verificar';
       detail.push([
         sanitizeExcelCell(r.ruc),
+        sanitizeExcelCell(getTipoContribuyenteLabel(r.ruc, r.tipo)),
         sanitizeExcelCell(r.razonSocial ?? ''),
         sanitizeExcelCell(r.estado ?? ''),
         sanitizeExcelCell(r.condicion ?? ''),
         sanitizeExcelCell(r.ubigeo ?? ''),
         sanitizeExcelCell(r.departamento ?? ''),
+        sanitizeExcelCell(r.provincia ?? ''),
+        sanitizeExcelCell(r.distrito ?? ''),
         sanitizeExcelCell(r.direccion ?? ''),
         sscoLabel,
         sanitizeExcelCell(r.ssco?.resolucion ?? ''),
@@ -352,8 +491,9 @@ export function ConsultaRucSsco() {
     const summary: Array<Array<string | number>> = [
       ['Resumen Auditoría RUC y SSCO — BILUZ'],
       ['Total RUCs únicos consultados', results.length],
+      ['Activos y Habidos', results.filter(r => r.estado === 'ACTIVO' && r.condicion === 'HABIDO').length],
       ['Alertas SSCO detectadas', results.filter(r => r.sscoStatus === 'ssco').length],
-      ['No Habidos / No Hallados', results.filter(r => /NO HABIDO|NO HALLADO/i.test(r.condicion ?? '')).length],
+      ['Baja / No Habidos / No Hallados', results.filter(r => r.status === 'ok' && (r.estado !== 'ACTIVO' || r.condicion !== 'HABIDO')).length],
       ['Padrón SSCO verificado', sscoMeta.verified ? 'SÍ' : 'NO (Sin verificar)'],
       ['Fecha máx. publicación SSCO', sanitizeExcelCell(sscoMeta.fechaPublicacionMax ?? 'Desconocida')],
     ];
@@ -364,12 +504,16 @@ export function ConsultaRucSsco() {
 
   const batchRucs = extractRucsFromText(batchText);
   const filteredResults = results.filter(r => {
+    const isOk = r.estado === 'ACTIVO' && r.condicion === 'HABIDO' && r.sscoStatus !== 'ssco';
+    const isObs = r.status === 'ok' && (r.estado !== 'ACTIVO' || r.condicion !== 'HABIDO');
     if (filterAlert === 'ssco') return r.sscoStatus === 'ssco';
-    if (filterAlert === 'no_habido') return /NO HABIDO|NO HALLADO/i.test(r.condicion ?? '');
+    if (filterAlert === 'observados') return isObs;
+    if (filterAlert === 'ok') return isOk;
     return true;
   });
   const countAlerts = results.filter(r => r.sscoStatus === 'ssco').length;
-  const countReviewed = results.filter(r => r.status === 'ok' || r.status === 'no_encontrado').length;
+  const countActivoHabido = results.filter(r => r.estado === 'ACTIVO' && r.condicion === 'HABIDO').length;
+  const countObs = results.filter(r => r.status === 'ok' && (r.estado !== 'ACTIVO' || r.condicion !== 'HABIDO')).length;
 
   return (
     <div className="space-y-5">
@@ -380,7 +524,7 @@ export function ConsultaRucSsco() {
         loadingQuota={loadingQuota}
         onRefreshQuota={k => void refreshQuota(k)}
         plannedCost={Math.max(batchRucs.length, singleRuc.replace(/\D/g, '').length === 11 ? 1 : 0)}
-        fieldsDisclosed="Únicamente el/los número(s) de RUC (11 dígitos) para ficha SUNAT y cruce local con el padrón SSCO oficial."
+        fieldsDisclosed="Únicamente el/los número(s) de RUC (11 dígitos) para ficha SUNAT y cruce con el padrón SSCO oficial."
       />
 
       {/* Estado del padrón oficial SSCO */}
@@ -414,19 +558,23 @@ export function ConsultaRucSsco() {
 
       {/* KPIs reales */}
       {results.length > 0 ? (
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="rounded-lg border bg-card p-3 text-center">
             <p className="text-xs text-muted-foreground font-semibold">RUCs únicos</p>
             <p className="text-2xl font-bold tabular-nums text-foreground">{results.length}</p>
           </div>
           <div className="rounded-lg border bg-card p-3 text-center">
-            <p className="text-xs text-muted-foreground font-semibold">Ficha revisada</p>
-            <p className="text-2xl font-bold tabular-nums text-primary">{countReviewed}</p>
+            <p className="text-xs text-muted-foreground font-semibold">Activos / Habidos</p>
+            <p className="text-2xl font-bold tabular-nums text-accent-accessible">{countActivoHabido}</p>
+          </div>
+          <div className="rounded-lg border bg-card p-3 text-center">
+            <p className="text-xs text-muted-foreground font-semibold">Baja / No Habidos</p>
+            <p className="text-2xl font-bold tabular-nums text-amber-700 dark:text-amber-300">{countObs}</p>
           </div>
           <div className="rounded-lg border bg-card p-3 text-center">
             <p className="text-xs text-muted-foreground font-semibold">Alertas SSCO</p>
             <p className={`text-2xl font-bold tabular-nums ${countAlerts > 0 ? 'text-destructive' : 'text-accent-accessible'}`}>
-              {sscoMeta.verified ? countAlerts : '—'}
+              {sscoMeta.verified || countAlerts > 0 ? countAlerts : '—'}
             </p>
           </div>
         </div>
@@ -439,7 +587,7 @@ export function ConsultaRucSsco() {
             Seleccionar modalidad de consulta
           </CardTitle>
           <CardDescription>
-            Consulta individual, masiva (pegado o Excel/CSV/TXT) o auditoría de RUCs únicos desde archivos SIRE. No se deduce DNI automáticamente de RUC 10.
+            Consulta individual (ficha completa), masiva (pegado o Excel/CSV/TXT) o auditoría de RUCs únicos desde archivos SIRE. No se deduce DNI automáticamente de RUC 10.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -450,7 +598,7 @@ export function ConsultaRucSsco() {
               <TabsTrigger value="sire" className="min-h-[42px]">Auditoría SIRE</TabsTrigger>
             </TabsList>
 
-            <TabsContent value="individual" className="space-y-3">
+            <TabsContent value="individual" className="space-y-4">
               <div className="flex flex-col sm:flex-row gap-2">
                 <div className="flex-1 space-y-1.5">
                   <Label htmlFor="single-ruc-input">Número de RUC (11 dígitos)</Label>
@@ -461,6 +609,12 @@ export function ConsultaRucSsco() {
                     placeholder="Ej. 20100000001"
                     value={singleRuc}
                     onChange={e => setSingleRuc(e.target.value.replace(/\D/g, ''))}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !loading) {
+                        e.preventDefault();
+                        void executeIndividual(singleRuc);
+                      }
+                    }}
                     className="h-11 tabular-nums"
                   />
                 </div>
@@ -469,12 +623,170 @@ export function ConsultaRucSsco() {
                     type="button"
                     className="h-11 w-full sm:w-auto"
                     disabled={loading}
-                    onClick={() => void executeConsulta([singleRuc])}
+                    onClick={() => void executeIndividual(singleRuc)}
                   >
                     {loading ? 'Consultando...' : 'Consultar RUC + SSCO'}
                   </Button>
                 </div>
               </div>
+
+              {/* Ficha RUC detallada individual */}
+              {individualResult ? (
+                <div
+                  role="region"
+                  aria-label="Ficha RUC obtenida"
+                  className="rounded-xl border border-primary/25 bg-card p-4 space-y-4"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                        <Building2 className="h-5 w-5" aria-hidden />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <h3 className="text-base sm:text-lg font-bold text-foreground break-words">
+                          {individualResult.razonSocial || 'Sin razón social reportada'}
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-semibold text-foreground tabular-nums">
+                            RUC {individualResult.ruc}
+                          </span>
+                          <Badge variant="secondary" className="text-[11px]">
+                            {getTipoContribuyenteLabel(individualResult.ruc, individualResult.tipo)}
+                          </Badge>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 shrink-0">
+                      {individualResult.razonSocial ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-9 gap-1.5 text-xs"
+                          onClick={() => handleCopy(individualResult.razonSocial ?? '', 'ind-razon')}
+                        >
+                          {copiedKey === 'ind-razon' ? <Check className="h-3.5 w-3.5" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
+                          Copiar razón
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 gap-1.5 text-xs"
+                        onClick={() =>
+                          handleCopy(
+                            [
+                              `RUC: ${individualResult.ruc}`,
+                              `Razón Social: ${individualResult.razonSocial || '—'}`,
+                              `Estado: ${individualResult.estado || 'Sin dato'} | Condición: ${individualResult.condicion || 'Sin dato'}`,
+                              `Dirección Fiscal: ${individualResult.direccion || 'No registrada'}`,
+                              `Ubicación: ${individualResult.ubicacionLabel || '—'}${individualResult.ubigeo ? ` (Ubigeo: ${individualResult.ubigeo})` : ''}`,
+                              individualResult.sscoStatus === 'ssco'
+                                ? `ALERTA SSCO: Res. ${individualResult.ssco?.resolucion || ''}`
+                                : individualResult.sscoStatus === 'sin_coincidencias'
+                                ? 'SSCO: Sin coincidencias'
+                                : 'SSCO: Sin verificar',
+                            ].join('\n'),
+                            'ind-all'
+                          )
+                        }
+                      >
+                        {copiedKey === 'ind-all' ? <Check className="h-3.5 w-3.5" aria-hidden /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
+                        Copiar ficha
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Estado y Condición destacados */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div
+                      className={`rounded-lg border p-3 ${
+                        individualResult.estado === 'ACTIVO'
+                          ? 'border-biluz-teal/50 bg-biluz-teal/10'
+                          : 'border-destructive/40 bg-destructive/10'
+                      }`}
+                    >
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Estado del contribuyente
+                      </p>
+                      <p className="mt-1 text-base font-bold text-foreground">
+                        {individualResult.estado || 'Sin respuesta'}
+                      </p>
+                    </div>
+                    <div
+                      className={`rounded-lg border p-3 ${
+                        individualResult.condicion === 'HABIDO'
+                          ? 'border-biluz-teal/50 bg-biluz-teal/10'
+                          : 'border-destructive/40 bg-destructive/10'
+                      }`}
+                    >
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Condición del domicilio
+                      </p>
+                      <p className="mt-1 text-base font-bold text-foreground">
+                        {individualResult.condicion || 'Sin respuesta'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Dirección Fiscal y Ubigeo */}
+                  <div className="rounded-lg border bg-muted/30 p-3.5 space-y-2 text-sm">
+                    <div className="flex items-start gap-2">
+                      <MapPin className="h-4 w-4 text-primary shrink-0 mt-0.5" aria-hidden />
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          Dirección fiscal
+                        </p>
+                        <p className="text-foreground font-medium">
+                          {individualResult.direccion || 'No registrada en la respuesta de SUNAT'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground pl-6">
+                      <span>
+                        <strong className="text-foreground">Ubicación:</strong>{' '}
+                        {individualResult.ubicacionLabel || '—'}
+                      </span>
+                      {individualResult.ubigeo ? (
+                        <Badge variant="outline" className="font-mono text-[11px]">
+                          Ubigeo: {individualResult.ubigeo}
+                        </Badge>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Bloque SSCO */}
+                  {individualResult.sscoStatus === 'ssco' ? (
+                    <div role="alert" className="rounded-lg border border-destructive/50 bg-destructive/10 p-3.5 text-sm space-y-1">
+                      <p className="font-bold text-destructive flex items-center gap-1.5">
+                        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
+                        ALERTA SSCO — Sujeto Sin Capacidad Operativa
+                      </p>
+                      <p className="text-xs text-foreground">
+                        Resolución: <strong>{individualResult.ssco?.resolucion || 'No especificado'}</strong>
+                        {individualResult.ssco?.fechaEmision ? ` · Emisión: ${individualResult.ssco.fechaEmision}` : ''}
+                        {individualResult.ssco?.fechaFirme ? ` · Firme: ${individualResult.ssco.fechaFirme}` : ''}
+                        {individualResult.ssco?.fechaPublicacion ? ` · Publicación: ${individualResult.ssco.fechaPublicacion}` : ''}
+                      </p>
+                    </div>
+                  ) : individualResult.sscoStatus === 'sin_coincidencias' ? (
+                    <div className="rounded-lg border border-biluz-teal/50 bg-biluz-teal/10 p-3 text-xs sm:text-sm font-medium text-accent-accessible flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden />
+                      Libre de alerta en el padrón SSCO oficial verificado.
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-foreground">
+                      Padrón SSCO: <strong>Sin verificar</strong> (no se pudo confirmar el padrón oficial en este intento).
+                    </div>
+                  )}
+
+                  {individualResult.error ? (
+                    <p className="text-xs text-amber-800 dark:text-amber-300">{individualResult.error}</p>
+                  ) : null}
+                </div>
+              ) : null}
             </TabsContent>
 
             <TabsContent value="masiva" className="space-y-3">
@@ -508,7 +820,7 @@ export function ConsultaRucSsco() {
                   type="button"
                   className="h-11"
                   disabled={loading || batchRucs.length === 0}
-                  onClick={() => void executeConsulta(batchRucs)}
+                  onClick={() => void executeBatch(batchRucs)}
                 >
                   Consultar {batchRucs.length} RUC(s)
                 </Button>
@@ -541,7 +853,7 @@ export function ConsultaRucSsco() {
                     type="button"
                     className="h-10 shrink-0"
                     disabled={loading || sireSummary.size === 0}
-                    onClick={() => void executeConsulta(Array.from(sireSummary.keys()), sireSummary)}
+                    onClick={() => void executeBatch(Array.from(sireSummary.keys()), sireSummary)}
                   >
                     Auditar {sireSummary.size} RUC(s)
                   </Button>
@@ -593,21 +905,30 @@ export function ConsultaRucSsco() {
               </Button>
               <Button
                 type="button"
+                variant={filterAlert === 'ok' ? 'default' : 'outline'}
+                size="sm"
+                className="h-9"
+                onClick={() => setFilterAlert('ok')}
+              >
+                Óptimos ({results.filter(r => r.estado === 'ACTIVO' && r.condicion === 'HABIDO' && r.sscoStatus !== 'ssco').length})
+              </Button>
+              <Button
+                type="button"
+                variant={filterAlert === 'observados' ? 'default' : 'outline'}
+                size="sm"
+                className="h-9"
+                onClick={() => setFilterAlert('observados')}
+              >
+                Baja / N.H. ({countObs})
+              </Button>
+              <Button
+                type="button"
                 variant={filterAlert === 'ssco' ? 'destructive' : 'outline'}
                 size="sm"
                 className="h-9"
                 onClick={() => setFilterAlert('ssco')}
               >
-                Solo SSCO ({countAlerts})
-              </Button>
-              <Button
-                type="button"
-                variant={filterAlert === 'no_habido' ? 'default' : 'outline'}
-                size="sm"
-                className="h-9"
-                onClick={() => setFilterAlert('no_habido')}
-              >
-                No Habido
+                SSCO ({countAlerts})
               </Button>
               <Button type="button" variant="outline" size="sm" className="h-9 gap-1.5" onClick={() => void handleExportExcel()}>
                 <Download className="h-4 w-4" aria-hidden />
@@ -624,26 +945,37 @@ export function ConsultaRucSsco() {
               <table className="table-sticky-head w-full text-xs sm:text-sm border-collapse min-w-[780px]">
                 <thead>
                   <tr className="bg-secondary text-left text-foreground border-b">
-                    <th className="p-2.5 font-bold">RUC</th>
-                    <th className="p-2.5 font-bold">Razón social</th>
-                    <th className="p-2.5 font-bold">Estado / Condición</th>
-                    <th className="p-2.5 font-bold">Ubigeo</th>
-                    <th className="p-2.5 font-bold">Padrón SSCO</th>
-                    {sireSummary.size > 0 ? <th className="p-2.5 font-bold text-right">SIRE (Doc / Total)</th> : null}
+                    <th className="p-2.5 font-bold whitespace-nowrap">RUC</th>
+                    <th className="p-2.5 font-bold">Razón social y Dirección fiscal</th>
+                    <th className="p-2.5 font-bold whitespace-nowrap">Estado / Condición</th>
+                    <th className="p-2.5 font-bold">Ubicación / Ubigeo</th>
+                    <th className="p-2.5 font-bold whitespace-nowrap">Padrón SSCO</th>
+                    {sireSummary.size > 0 ? <th className="p-2.5 font-bold text-right whitespace-nowrap">SIRE (Doc / Total)</th> : null}
                   </tr>
                 </thead>
                 <tbody>
                   {filteredResults.map(r => (
                     <tr key={r.ruc} className="border-b hover:bg-muted/30 align-top">
-                      <td className="p-2.5 font-mono tabular-nums font-semibold">{r.ruc}</td>
+                      <td className="p-2.5 font-mono tabular-nums font-semibold whitespace-nowrap">{r.ruc}</td>
                       <td className="p-2.5">
                         <p className="font-semibold text-foreground">{r.razonSocial || '—'}</p>
-                        {r.direccion ? <p className="text-xs text-muted-foreground">{r.direccion}</p> : null}
+                        {r.direccion ? (
+                          <p className="text-xs text-muted-foreground mt-0.5 flex items-start gap-1">
+                            <MapPin className="h-3.5 w-3.5 shrink-0 mt-0.5 text-primary/70" aria-hidden />
+                            <span>{r.direccion}</span>
+                          </p>
+                        ) : null}
                         {r.error ? <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">{r.error}</p> : null}
                       </td>
-                      <td className="p-2.5 space-y-1">
+                      <td className="p-2.5 space-y-1 whitespace-nowrap">
                         {r.estado ? (
-                          <Badge variant={/ACTIVO/i.test(r.estado) ? 'secondary' : 'destructive'} className="text-[11px]">
+                          <Badge
+                            className={
+                              r.estado === 'ACTIVO'
+                                ? 'bg-emerald-700 text-white text-[11px]'
+                                : 'bg-destructive text-destructive-foreground text-[11px]'
+                            }
+                          >
                             {r.estado}
                           </Badge>
                         ) : (
@@ -651,24 +983,31 @@ export function ConsultaRucSsco() {
                         )}
                         {r.condicion ? (
                           <div>
-                            <Badge variant={/NO HABIDO|NO HALLADO/i.test(r.condicion) ? 'destructive' : 'outline'} className="text-[11px]">
+                            <Badge
+                              variant={r.condicion === 'HABIDO' ? 'outline' : 'destructive'}
+                              className={
+                                r.condicion === 'HABIDO'
+                                  ? 'text-[11px] border-biluz-teal/50 text-accent-accessible'
+                                  : 'text-[11px]'
+                              }
+                            >
                               {r.condicion}
                             </Badge>
                           </div>
                         ) : null}
                       </td>
                       <td className="p-2.5 text-xs">
-                        {r.departamento || '—'}
-                        {r.ubigeo ? <span className="block font-mono text-muted-foreground">{r.ubigeo}</span> : null}
+                        <p className="text-foreground">{r.ubicacionLabel || r.departamento || '—'}</p>
+                        {r.ubigeo ? <span className="block font-mono text-muted-foreground">Ubigeo: {r.ubigeo}</span> : null}
                       </td>
-                      <td className="p-2.5">
+                      <td className="p-2.5 whitespace-nowrap">
                         {r.sscoStatus === 'ssco' ? (
                           <div className="space-y-0.5">
                             <Badge variant="destructive" className="gap-1">
                               <AlertTriangle className="h-3 w-3" aria-hidden />
                               ALERTA SSCO
                             </Badge>
-                            <p className="text-[11px] text-muted-foreground">
+                            <p className="text-[11px] text-muted-foreground whitespace-normal">
                               {r.ssco?.resolucion} {r.ssco?.fechaPublicacion ? `(${r.ssco.fechaPublicacion})` : ''}
                             </p>
                           </div>
@@ -684,7 +1023,7 @@ export function ConsultaRucSsco() {
                         )}
                       </td>
                       {sireSummary.size > 0 ? (
-                        <td className="p-2.5 text-right tabular-nums">
+                        <td className="p-2.5 text-right tabular-nums whitespace-nowrap">
                           {r.docCount !== undefined ? (
                             <>
                               <p className="font-semibold">{r.docCount} doc(s)</p>

@@ -199,10 +199,58 @@ export const UBIGEO_DEPT: Record<string, string> = {
   '21': 'Puno', '22': 'San Martín', '23': 'Tacna', '24': 'Tumbes', '25': 'Ucayali',
 };
 
+export const INEI_LIMA_METRO_DISTRITOS: Record<string, string> = {
+  '150101': 'Lima', '150102': 'Ancón', '150103': 'Ate', '150104': 'Barranco',
+  '150105': 'Breña', '150106': 'Carabayllo', '150107': 'Chaclacayo', '150108': 'Chorrillos',
+  '150109': 'Cieneguilla', '150110': 'Comas', '150111': 'El Agustino', '150112': 'Independencia',
+  '150113': 'Jesús María', '150114': 'La Molina', '150115': 'La Victoria', '150116': 'Lince',
+  '150117': 'Los Olivos', '150118': 'Lurigancho', '150119': 'Lurín', '150120': 'Magdalena del Mar',
+  '150121': 'Pueblo Libre', '150122': 'Miraflores', '150123': 'Pachacámac', '150124': 'Pucusana',
+  '150125': 'Puente Piedra', '150126': 'Punta Hermosa', '150127': 'Punta Negra', '150128': 'Rímac',
+  '150129': 'San Bartolo', '150130': 'San Borja', '150131': 'San Isidro', '150132': 'San Juan de Lurigancho',
+  '150133': 'San Juan de Miraflores', '150134': 'San Luis', '150135': 'San Martín de Porres',
+  '150136': 'San Miguel', '150137': 'Santa Anita', '150138': 'Santa María del Mar', '150139': 'Santa Rosa',
+  '150140': 'Santiago de Surco', '150141': 'Surquillo', '150142': 'Villa El Salvador',
+  '150143': 'Villa María del Triunfo',
+};
+
+export const INEI_CALLAO_DISTRITOS: Record<string, string> = {
+  '070101': 'Callao', '070102': 'Bellavista', '070103': 'Carmen de la Legua Reynoso',
+  '070104': 'La Perla', '070105': 'La Punta', '070106': 'Ventanilla', '070107': 'Mi Perú',
+};
+
 export function resolveDepartamentoFromUbigeo(ubigeo?: string): string {
   const clean = String(ubigeo ?? '').replace(/\D/g, '');
   if (clean.length < 2) return '';
   return UBIGEO_DEPT[clean.slice(0, 2)] ?? '';
+}
+
+export function resolveUbicacionFromUbigeo(
+  ubigeoRaw?: string,
+  extra?: { departamento?: string; provincia?: string; distrito?: string }
+): { ubigeo: string; departamento: string; provincia: string; distrito: string; label: string } {
+  const ubigeo = String(ubigeoRaw ?? '').replace(/\D/g, '');
+  let departamento = String(extra?.departamento ?? '').trim();
+  let provincia = String(extra?.provincia ?? '').trim();
+  let distrito = String(extra?.distrito ?? '').trim();
+
+  if (ubigeo.length === 6) {
+    if (!departamento && UBIGEO_DEPT[ubigeo.slice(0, 2)]) {
+      departamento = UBIGEO_DEPT[ubigeo.slice(0, 2)];
+    }
+    if (ubigeo.startsWith('1501')) {
+      if (!provincia) provincia = 'Lima';
+      if (!distrito && INEI_LIMA_METRO_DISTRITOS[ubigeo]) distrito = INEI_LIMA_METRO_DISTRITOS[ubigeo];
+    } else if (ubigeo.startsWith('0701')) {
+      if (!provincia) provincia = 'Callao';
+      if (!distrito && INEI_CALLAO_DISTRITOS[ubigeo]) distrito = INEI_CALLAO_DISTRITOS[ubigeo];
+    }
+  } else if (ubigeo.length >= 2 && !departamento && UBIGEO_DEPT[ubigeo.slice(0, 2)]) {
+    departamento = UBIGEO_DEPT[ubigeo.slice(0, 2)];
+  }
+
+  const label = [departamento, provincia, distrito].filter(Boolean).join(' / ');
+  return { ubigeo, departamento, provincia, distrito, label };
 }
 
 export const STABLE_PUBLIC_QUICK_LINKS = [

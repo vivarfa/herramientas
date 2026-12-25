@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  MapPin,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -38,6 +39,7 @@ const COMP_TYPES = [
   { code: '03', label: '03 — Boleta de Venta' },
   { code: '07', label: '07 — Nota de Crédito' },
   { code: '08', label: '08 — Nota de Débito' },
+  { code: 'R1', label: 'R1 — Recibo por Honorarios (RHE)' },
   { code: '04', label: '04 — Liquidación de Compra' },
 ];
 
@@ -94,20 +96,28 @@ export function ValidadorCpe() {
       setErrorMsg('Usa el formato DD/MM/AAAA para la fecha de emisión.');
       return;
     }
-    const montoNum = Number.parseFloat(monto.replace(',', '.'));
-    if (!Number.isFinite(montoNum) || montoNum < 0) {
-      setErrorMsg('Ingresa un importe total válido.');
-      return;
+    const montoTrim = monto.trim();
+    let montoNorm = '';
+    if (montoTrim !== '') {
+      const montoNum = Number.parseFloat(montoTrim.replace(',', '.'));
+      if (!Number.isFinite(montoNum) || montoNum < 0) {
+        setErrorMsg('Ingresa un importe total válido.');
+        return;
+      }
+      montoNorm = montoNum.toFixed(2);
     }
+
+    const codClean = /^\d+$/.test(codComp) ? codComp.padStart(2, '0') : codComp.toUpperCase();
+    const numClean = numero.trim().replace(/^0+(?=\d)/, '');
 
     const item: CpeQueryItem = {
       key: '',
       numRuc: rucClean,
-      codComp: codComp.padStart(2, '0'),
+      codComp: codClean,
       numeroSerie: numeroSerie.trim().toUpperCase(),
-      numero: numero.trim().replace(/^0+(?=\d)/, ''),
+      numero: numClean,
       fechaEmision: fechaEmision.trim(),
-      monto: montoNum.toFixed(2),
+      monto: montoNorm,
     };
     item.key = makeCpeKey(item);
 
@@ -250,6 +260,7 @@ export function ValidadorCpe() {
       if (controller.signal.aborted) break;
       const item = targets[i];
       const res = await validateCpeItem(item, { signal: controller.signal });
+      if (res.cuotaIp) setQuota(res.cuotaIp);
       setResults(prev => ({ ...prev, [item.key]: res }));
       setProgress(Math.round(((i + 1) / targets.length) * 100));
       if (res.status === 'cuota_agotada') {
@@ -267,18 +278,42 @@ export function ValidadorCpe() {
     const XLSX = await import('xlsx');
     const wb = XLSX.utils.book_new();
     const rows: Array<Array<string | number>> = [
-      ['RUC Emisor', 'Tipo', 'Serie', 'Número', 'Fecha Emisión', 'Monto', 'Estado Validación', 'Observaciones'],
+      [
+        'RUC Emisor',
+        'Razón Social Emisor',
+        'Estado RUC Emisor',
+        'Condición Domicilio',
+        'Dirección Fiscal',
+        'Ubigeo',
+        'Tipo CP',
+        'Serie',
+        'Número',
+        'Fecha Emisión',
+        'Monto',
+        'Cód. Estado CPE',
+        'Estado Validación CPE',
+        'Alerta SSCO',
+        'Observaciones',
+      ],
     ];
     for (const q of queue) {
       const r = results[q.key];
+      const em = r?.emisor;
       rows.push([
         sanitizeExcelCell(q.numRuc),
+        sanitizeExcelCell(em?.razonSocial ?? ''),
+        sanitizeExcelCell(em?.estado ?? r?.estadoRucCp ?? ''),
+        sanitizeExcelCell(em?.condicion ?? r?.condDomiRucCp ?? ''),
+        sanitizeExcelCell(em?.direccion ?? ''),
+        sanitizeExcelCell(em?.ubigeo ?? ''),
         sanitizeExcelCell(q.codComp),
         sanitizeExcelCell(q.numeroSerie),
         sanitizeExcelCell(q.numero),
         sanitizeExcelCell(q.fechaEmision),
-        Number(q.monto),
+        q.monto ? Number(q.monto) : '',
+        sanitizeExcelCell(r?.rawEstadoCp ?? ''),
         sanitizeExcelCell(r ? r.estadoCpLabel : 'Pendiente de consulta'),
+        r?.apiSsco ? (r.apiSsco.esSSCO ? 'ALERTA SSCO' : 'Libre de SSCO') : 'Sin verificar',
         sanitizeExcelCell(r ? r.observaciones.join(' | ') : ''),
       ]);
     }
@@ -410,7 +445,7 @@ export function ValidadorCpe() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="cpe-monto">Importe total</Label>
+              <Label htmlFor="cpe-monto">Importe total (opcional en RHE)</Label>
               <Input
                 id="cpe-monto"
                 inputMode="decimal"
@@ -495,48 +530,97 @@ export function ValidadorCpe() {
           </CardHeader>
           <CardContent className="p-0 sm:p-6 sm:pt-0">
             <div className="table-scroll-container">
-              <table className="table-sticky-head w-full text-xs sm:text-sm border-collapse min-w-[680px]">
+              <table className="table-sticky-head w-full text-xs sm:text-sm border-collapse min-w-[780px]">
                 <thead>
                   <tr className="bg-secondary text-left border-b">
-                    <th className="p-2.5 font-bold">Comprobante</th>
-                    <th className="p-2.5 font-bold">RUC Emisor</th>
-                    <th className="p-2.5 font-bold">Emisión</th>
-                    <th className="p-2.5 font-bold text-right">Importe</th>
-                    <th className="p-2.5 font-bold">Estado</th>
-                    <th className="p-2.5 font-bold">Acción</th>
+                    <th className="p-2.5 font-bold whitespace-nowrap">Comprobante</th>
+                    <th className="p-2.5 font-bold">Emisor (Razón social / RUC / Dirección)</th>
+                    <th className="p-2.5 font-bold whitespace-nowrap">Emisión</th>
+                    <th className="p-2.5 font-bold text-right whitespace-nowrap">Importe</th>
+                    <th className="p-2.5 font-bold">Estado CPE / Emisor</th>
+                    <th className="p-2.5 font-bold whitespace-nowrap">Acción</th>
                   </tr>
                 </thead>
                 <tbody>
                   {queue.map(q => {
                     const r = results[q.key];
+                    const em = r?.emisor;
                     return (
                       <tr key={q.key} className="border-b align-top hover:bg-muted/30">
-                        <td className="p-2.5 font-mono font-semibold">
+                        <td className="p-2.5 font-mono font-semibold whitespace-nowrap">
                           {q.codComp} · {q.numeroSerie}-{q.numero}
                         </td>
-                        <td className="p-2.5 font-mono tabular-nums">{q.numRuc}</td>
-                        <td className="p-2.5 tabular-nums">{q.fechaEmision}</td>
-                        <td className="p-2.5 text-right tabular-nums font-semibold">S/ {q.monto}</td>
-                        <td className="p-2.5 space-y-1">
-                          {!r ? (
-                            <Badge variant="outline">Sin consultar</Badge>
-                          ) : r.status === 'valido' ? (
-                            <Badge className="bg-emerald-700 text-white gap-1">
-                              <CheckCircle2 className="h-3 w-3" aria-hidden />
-                              {r.estadoCpLabel}
-                            </Badge>
-                          ) : r.status === 'anulado' || r.status === 'no_existe' || r.status === 'cuota_agotada' ? (
-                            <Badge variant="destructive">{r.estadoCpLabel}</Badge>
-                          ) : (
-                            <Badge variant="outline" className="text-amber-800 dark:text-amber-300">
-                              {r.estadoCpLabel}
-                            </Badge>
-                          )}
-                          {r?.observaciones?.length ? (
-                            <p className="text-[11px] text-muted-foreground">{r.observaciones.join(' ')}</p>
+                        <td className="p-2.5 space-y-0.5">
+                          <p className="font-mono tabular-nums font-semibold text-foreground">{q.numRuc}</p>
+                          {em?.razonSocial ? (
+                            <p className="text-xs font-medium text-foreground">{em.razonSocial}</p>
+                          ) : null}
+                          {em?.direccion ? (
+                            <p className="text-[11px] text-muted-foreground flex items-start gap-1">
+                              <MapPin className="h-3 w-3 shrink-0 mt-0.5 text-primary/70" aria-hidden />
+                              <span>
+                                {em.direccion}
+                                {em.ubicacionLabel ? ` · ${em.ubicacionLabel}` : ''}
+                              </span>
+                            </p>
                           ) : null}
                         </td>
-                        <td className="p-2.5">
+                        <td className="p-2.5 tabular-nums whitespace-nowrap">{q.fechaEmision}</td>
+                        <td className="p-2.5 text-right tabular-nums font-semibold whitespace-nowrap">
+                          {q.monto ? `S/ ${q.monto}` : '—'}
+                        </td>
+                        <td className="p-2.5 space-y-1.5">
+                          <div className="flex flex-wrap gap-1 items-center">
+                            {!r ? (
+                              <Badge variant="outline">Sin consultar</Badge>
+                            ) : r.status === 'valido' ? (
+                              <Badge className="bg-emerald-700 text-white gap-1">
+                                <CheckCircle2 className="h-3 w-3" aria-hidden />
+                                {r.estadoCpLabel}
+                              </Badge>
+                            ) : r.status === 'anulado' || r.status === 'no_existe' || r.status === 'cuota_agotada' ? (
+                              <Badge variant="destructive">{r.estadoCpLabel}</Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-amber-800 dark:text-amber-300">
+                                {r.estadoCpLabel}
+                              </Badge>
+                            )}
+                            {r?.rawEstadoCp !== undefined ? (
+                              <Badge variant="outline" className="text-[10px] font-mono">
+                                Cód. {r.rawEstadoCp}
+                              </Badge>
+                            ) : null}
+                          </div>
+
+                          {(em?.estado || em?.condicion) ? (
+                            <div className="flex flex-wrap gap-1 text-[10px]">
+                              {em.estado ? (
+                                <Badge variant={em.estado === 'ACTIVO' ? 'secondary' : 'destructive'} className="text-[10px]">
+                                  {em.estado}
+                                </Badge>
+                              ) : null}
+                              {em.condicion ? (
+                                <Badge variant={em.condicion === 'HABIDO' ? 'outline' : 'destructive'} className="text-[10px]">
+                                  {em.condicion}
+                                </Badge>
+                              ) : null}
+                              {r?.apiSsco ? (
+                                r.apiSsco.esSSCO ? (
+                                  <Badge variant="destructive" className="text-[10px]">ALERTA SSCO</Badge>
+                                ) : (
+                                  <Badge variant="outline" className="text-[10px] text-accent-accessible border-biluz-teal/50">
+                                    Libre SSCO
+                                  </Badge>
+                                )
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          {r?.observaciones?.length ? (
+                            <p className="text-[11px] text-muted-foreground">{r.observaciones.join(' | ')}</p>
+                          ) : null}
+                        </td>
+                        <td className="p-2.5 whitespace-nowrap">
                           <Button
                             type="button"
                             variant="ghost"

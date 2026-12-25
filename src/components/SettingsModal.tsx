@@ -82,7 +82,9 @@ export function SettingsModal() {
     setSavedMasked(maskApiKey(clean));
     setProKeyInput('');
     setApiStatus(
-      `Clave verificada (${res.quota.plan || 'PRO'}). Disponibles RUC: ${res.quota.rucRestantes ?? '—'}, CPE: ${res.quota.cpeRestantes ?? '—'}.`
+      res.quota.isUnlimited
+        ? `Clave verificada (${res.quota.cliente || 'PRO'} · Plan ${res.quota.plan || 'unlimited'}). Consultas: ILIMITADAS.`
+        : `Clave verificada (${res.quota.cliente || 'PRO'} · Plan ${res.quota.plan || 'PRO'}). Disponibles RUC: ${res.quota.rucRestantes ?? '—'}, CPE: ${res.quota.cpeRestantes ?? '—'}.`
     );
   };
 

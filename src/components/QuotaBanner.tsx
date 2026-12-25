@@ -87,12 +87,21 @@ export function QuotaBanner({
             <p className="text-xs text-amber-800 dark:text-amber-300" role="status">
               Cuota desconocida: {quotaError}
             </p>
-          ) : quota && restantes !== null && restantes !== undefined ? (
+          ) : quota && (quota.isUnlimited || (restantes !== null && restantes !== undefined)) ? (
             <p className="text-xs sm:text-sm text-foreground tabular-nums">
-              Disponibles: <strong className={isExhausted ? 'text-destructive' : 'text-accent-accessible'}>{restantes}</strong>
-              {limite !== null ? ` de ${limite}` : ''}
-              {usadas !== null ? ` (usadas: ${usadas})` : ''}
-              {plannedCost > 0 ? (
+              {quota.isPro && quota.cliente ? (
+                <span className="font-semibold mr-1.5">{quota.cliente} ·</span>
+              ) : null}
+              {quota.isUnlimited ? (
+                <strong className="text-accent-accessible">Consultas ilimitadas</strong>
+              ) : (
+                <>
+                  Disponibles: <strong className={isExhausted ? 'text-destructive' : 'text-accent-accessible'}>{restantes}</strong>
+                  {limite !== null ? ` de ${limite}` : ''}
+                  {usadas !== null ? ` (usadas: ${usadas})` : ''}
+                </>
+              )}
+              {plannedCost > 0 && !quota.isUnlimited ? (
                 <span className={willExceed ? 'ml-2 font-semibold text-destructive' : 'ml-2 text-muted-foreground'}>
                   · Consumo previsto: {plannedCost}
                 </span>
